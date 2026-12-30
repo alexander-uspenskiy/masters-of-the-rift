@@ -1,0 +1,255 @@
+/// Ship design: how parts fill a hull, what they cost, and an automatic designer.
+namespace rift
+
+/// Highest tech level reached in a field.
+pub fn field_level(g: Game, r: Rules, e: u64, field: u64) -> u64 {
+    let best: u64 = 1
+    for i in 0..r.techs.len() {
+        if g.empires[e].known[i] && r.techs[i].field == field && r.techs[i].level > best { best = r.techs[i].level }
+    }
+    best
+}
+
+/// Older weapons shrink as the field advances: 7% per level, down to 45%.
+pub fn miniature(level: u64, now: u64) -> f64 {
+    let m: f64 = 1.0
+    let i = level
+    while i < now {
+        m *= 0.93
+        i += 1
+    }
+    std.num.max(m, 0.45)
+}
+
+pub fn knows_weapon(g: Game, r: Rules, e: u64, w: u64) -> bool {
+    if w < 2 { return true }
+    for i in 0..r.techs.len() {
+        if g.empires[e].known[i] && r.techs[i].eff == .Weapon && r.techs[i].val == w { return true }
+    }
+    false
+}
+
+/// Fraction of the hull taken by systems other than weapons.
+priv fn systems(d: Design) -> f64 {
+    d.comp.to_f64() * 0.03 + d.shield.to_f64() * 0.022 + d.ecm.to_f64() * 0.025 + d.armor.to_f64() * 0.03 + d.warp.to_f64() * 0.035 + d.man.to_f64() * 0.03
+}
+
+/// Fill in the derived numbers. Space and cost use the empire's current miniaturisation.
+pub fn finish_design(g: Game, r: Rules, e: u64, move d: Design) -> Design {
+    let h = r.hulls[d.hull]
+    let race = r.races[g.empires[e].race]
+    let guns = field_level(g, r, e, 5)
+    let used = h.space * systems(d)
+    let cost = h.cost * (1.0 + systems(d) * 1.6)
+    let power = 0.0
+    for s in d.weapons {
+        let w = r.weapons[s.w]
+        let m = miniature(w.level, guns)
+        used += w.space * m * s.n.to_f64()
+        cost += w.cost * m * s.n.to_f64()
+        let hit = (w.lo + w.hi).to_f64() * 0.5
+        let rate = match w.kind {
+            .Beam => 1.0
+            .Missile => 0.9
+            .Torpedo => 0.7
+            .Bomb => 0.25
+        }
+        power += hit * rate * s.n.to_f64()
+    }
+    match d.special {
+        .None => {}
+        .Colony => {
+            used += 560.0
+            cost += 170.0
+        }
+        .Tanks => {
+            used += h.space * 0.25
+            cost += h.cost * 0.2
+        }
+    }
+    d.space = h.space
+    d.used = used
+    d.cost = cost
+    d.hp = h.hp * armor_mult(d.armor)
+    d.attack = d.comp.to_i64() + race.attack
+    d.dodge = h.dodge + d.man.to_i64() + race.defense
+    d.power = power
+    d
+}
+
+/// Why a design cannot be built, or "" when it can.
+pub fn design_fault(g: Game, r: Rules, e: u64, d: Design) -> str {
+    if d.hull >= r.hulls.len() { return "Unknown hull." }
+    if d.comp > lv(g, e, .Comp) || d.shield > lv(g, e, .Shield) || d.ecm > lv(g, e, .Ecm) { return "That system is not researched." }
+    if d.armor > lv(g, e, .Armor) || d.warp > lv(g, e, .Warp) || d.man > lv(g, e, .Man) || d.warp == 0 { return "That system is not researched." }
+    if d.weapons.len() > 4 { return "A hull has four weapon mounts." }
+    for s in d.weapons {
+        if s.w >= r.weapons.len() || !knows_weapon(g, r, e, s.w) { return "That weapon is not researched." }
+        if s.n > 999 { return "Too many weapons." }
+    }
+    if d.special == .Colony && d.hull < 2 { return "A colony module needs a Large hull." }
+    let done = finish_design(g, r, e, d.clone())
+    if done.used > done.space + 0.01 { return "Over capacity." }
+    ""
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Role {
+    Scout
+    Warship
+    Missile
+    Bomber
+    Colony
+}
+
+/// Best beam, missile, torpedo or bomb this empire can mount, by damage per space after shields.
+priv fn best_weapon(g: Game, r: Rules, e: u64, kind: WKind, shield: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let score = 0.0
+    let guns = field_level(g, r, e, 5)
+    for i in 0..r.weapons.len() {
+        let w = r.weapons[i]
+        if w.kind == kind && knows_weapon(g, r, e, i) {
+            let hit = std.num.max((w.lo + w.hi).to_f64() * 0.5 - shield * 0.7, 0.2)
+            let v = hit / (w.space * miniature(w.level, guns))
+            if v > score {
+                score = v
+                best = .Some(i)
+            }
+        }
+    }
+    best
+}
+
+/// A sensible design for a role with today's tech. Used by AIs and by the player's "auto" button.
+pub fn auto_design(g: Game, r: Rules, e: u64, role: Role, hull: u64, foe_shield: u64) -> Design {
+    let d = Design { name: "", hull, warp: lv(g, e, .Warp), man: lv(g, e, .Man) }
+    match role {
+        .Scout => {
+            d.man = 1
+            d.special = .Tanks
+        }
+        .Colony => {
+            d.hull = std.num.max(hull, 2)
+            d.man = 1
+            d.special = .Colony
+        }
+        _ => {
+            d.comp = lv(g, e, .Comp)
+            d.shield = lv(g, e, .Shield)
+            d.armor = lv(g, e, .Armor)
+            d.ecm = lv(g, e, .Ecm)
+            // Trim systems until at least 55% of the hull is left for guns.
+            while systems(d) > 0.45 {
+                if d.ecm > 0 { d.ecm -= 1 } else if d.man > 1 { d.man -= 1 } else if d.comp > 1 { d.comp -= 1 } else if d.shield > 1 { d.shield -= 1 } else { d.warp = std.num.max(d.warp - 1, 1) }
+                if d.warp == 1 && d.man == 1 && d.comp <= 1 && d.shield <= 1 { break }
+            }
+        }
+    }
+    let foe = foe_shield.to_f64()
+    let beam = best_weapon(g, r, e, .Beam, foe) ?? 0
+    let missile = best_weapon(g, r, e, .Missile, foe) ?? 1
+    let heavy = best_weapon(g, r, e, .Torpedo, foe) ?? missile
+    let bomb = best_weapon(g, r, e, .Bomb, foe) ?? beam
+    match role {
+        .Warship => {
+            fill(g, r, e, mut d, heavy, if hull >= 2 { 0.3 } else { 0.0 })
+            fill(g, r, e, mut d, beam, 1.0)
+        }
+        .Missile => {
+            fill(g, r, e, mut d, missile, 0.75)
+            fill(g, r, e, mut d, beam, 1.0)
+        }
+        .Bomber => {
+            fill(g, r, e, mut d, bomb, 0.7)
+            fill(g, r, e, mut d, beam, 1.0)
+        }
+        _ => {}
+    }
+    d.name = design_name(role, d.hull, lv(g, e, .Comp) + lv(g, e, .Armor) + field_level(g, r, e, 5))
+    finish_design(g, r, e, move d)
+}
+
+/// Add as many of a weapon as fit in `share` of what is still free.
+priv fn fill(g: Game, r: Rules, e: u64, mut d: Design, w: u64, share: f64) {
+    let now = finish_design(g, r, e, d.clone())
+    let free = (now.space - now.used) * share
+    let each = r.weapons[w].space * miniature(r.weapons[w].level, field_level(g, r, e, 5))
+    let n = (free / each).to_u64()
+    if n == 0 { return }
+    for i in 0..d.weapons.len() {
+        if d.weapons[i].w == w {
+            d.weapons[i].n += n
+            return
+        }
+    }
+    d.weapons.push(WSlot { w, n })
+}
+
+priv fn design_name(role: Role, hull: u64, mark: u64) -> str {
+    let base = match role {
+        .Scout => "Pathfinder"
+        .Colony => "Ark"
+        .Missile => match hull {
+            0 => "Dart"
+            1 => "Javelin"
+            2 => "Ballista"
+            _ => "Cataclysm"
+        }
+        .Bomber => match hull {
+            0 => "Ember"
+            1 => "Hammer"
+            2 => "Ruin"
+            _ => "Worldbreaker"
+        }
+        .Warship => match hull {
+            0 => "Talon"
+            1 => "Sabre"
+            2 => "Bastion"
+            _ => "Leviathan"
+        }
+    }
+    "$base Mk $mark"
+}
+
+/// The four designs everyone starts with: scout, fighter, colony ship, light destroyer.
+pub fn found_designs(mut g: Game, r: Rules, e: u64) {
+    let scout = auto_design(g, r, e, .Scout, 0, 0)
+    let fighter = auto_design(g, r, e, .Warship, 0, 0)
+    let ark = auto_design(g, r, e, .Colony, 2, 0)
+    let sabre = auto_design(g, r, e, .Missile, 1, 0)
+    g.empires[e].designs = [move scout, move fighter, move ark, move sabre]
+}
+
+/// Ships of one design across the whole empire.
+pub fn ship_count(g: Game, e: u64, design: u64) -> u64 {
+    let n: u64 = 0
+    for f in g.fleets {
+        if f.owner == e && design < f.ships.len() { n += f.ships[design] }
+    }
+    n
+}
+
+/// Put a design in a slot, scrapping the ships of whatever was there. Returns the slot.
+pub fn install_design(mut g: Game, e: u64, move d: Design, slot: u64) -> u64 {
+    if slot >= g.empires[e].designs.len() {
+        g.empires[e].designs.push(move d)
+        return g.empires[e].designs.len() - 1
+    }
+    for i in 0..g.fleets.len() {
+        if g.fleets[i].owner == e && slot < g.fleets[i].ships.len() { g.fleets[i].ships[slot] = 0 }
+    }
+    std.mem.replace(mut g.empires[e].designs[slot], move d)
+    drop_empty(mut g)
+    slot
+}
+
+pub fn drop_empty(mut g: Game) {
+    g.fleets.retain { f => ship_total(f.ships) > 0 }
+}
+
+pub fn ship_total(ships: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    for s in ships { n += s }
+    n
+}

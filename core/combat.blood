@@ -1,0 +1,670 @@
+/// Tactical battles. A battle advances one round at a time; between rounds a player may give
+/// orders. Each round returns a list of beats the 3D view plays back.
+namespace rift
+
+pub const FIELD_W: f64 = 100.0
+pub const FIELD_H: f64 = 60.0
+pub const MAX_ROUNDS: u64 = 40
+
+@derive(Copy, Eq, std.Json)
+pub enum Stance {
+    /// Close to beam range and stay there.
+    Engage
+    /// Keep the distance; fire missiles and long guns.
+    Standoff
+    /// Head for the planet and bomb it.
+    Assault
+    /// Leave the field.
+    Retreat
+}
+
+@derive(Copy, std.Json)
+pub struct Gun {
+    w: u64
+    n: u64
+    ammo: u64
+}
+
+@derive(std.Json)
+pub struct Stack {
+    side: u64
+    owner: u64
+    /// Design slot in the owner's list; NOWHERE for planets and monsters.
+    design: u64
+    name: str
+    model: str
+    hull: u64
+    count: u64
+    start: u64
+    /// Hit points left on the ship at the front of the stack.
+    top: f64
+    hp: f64
+    shield: u64
+    attack: i64
+    dodge: i64
+    ecm: i64
+    speed: f64
+    repair: f64
+    guns: Vec<Gun>
+    x: f64
+    y: f64
+    stance: Stance = Stance.Engage
+    aim: u64 = 999
+    planet: bool = false
+    gone: bool = false
+}
+
+@derive(std.Json)
+pub struct Salvo {
+    id: u64
+    from: u64
+    to: u64
+    w: u64
+    n: u64
+    attack: i64
+    x: f64
+    y: f64
+    left: f64
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Act {
+    Move
+    Fire
+    Launch
+    Fly
+    Hit
+    Bomb
+    Die
+    Flee
+    Fix
+}
+
+@derive(std.Json)
+pub struct Beat {
+    act: Act
+    a: u64
+    b: u64 = 0
+    w: u64 = 0
+    n: u64 = 0
+    hits: u64 = 0
+    dmg: f64 = 0.0
+    kills: u64 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct Battle {
+    star: u64
+    /// Side 0 attacks, side 1 defends.
+    sides: Vec<u64>
+    stacks: Vec<Stack>
+    salvos: Vec<Salvo> = []
+    round: u64 = 0
+    beats: Vec<Beat> = []
+    over: bool = false
+    winner: u64 = 1
+    auto: bool = false
+    pop_lost: f64 = 0.0
+    fac_lost: f64 = 0.0
+    next: u64 = 1
+}
+
+/// Orders for one stack in a battle.
+@derive(Copy, std.Json)
+pub struct Order {
+    stack: u64
+    stance: Stance
+    aim: u64 = 999
+}
+
+pub fn hull_word(h: u64) -> str {
+    match h {
+        0 => "small"
+        1 => "medium"
+        2 => "large"
+        _ => "huge"
+    }
+}
+
+/// Combined ships of every fleet an empire has at a star.
+pub fn ships_at(g: Game, e: u64, star: u64) -> Vec<u64> {
+    let out = Vec.filled(g.empires[e].designs.len(), 0u64)
+    for f in g.fleets {
+        if f.owner == e && f.at == star && f.dest == NOWHERE {
+            for k in 0..f.ships.len() { out[k] += f.ships[k] }
+        }
+    }
+    out
+}
+
+priv fn stack_of(g: Game, r: Rules, e: u64, k: u64, n: u64, side: u64) -> Stack {
+    let d = g.empires[e].designs[k]
+    let guns: Vec<Gun> = []
+    let beams = false
+    let bombs = false
+    for s in d.weapons {
+        guns.push(Gun { w: s.w, n: s.n, ammo: r.weapons[s.w].ammo })
+        let kind = r.weapons[s.w].kind
+        if kind == .Beam || kind == .Torpedo { beams = true }
+        if kind == .Bomb { bombs = true }
+    }
+    let stance: Stance = if guns.len() == 0 {
+        .Retreat
+    } else if bombs && side == 0 {
+        .Assault
+    } else if beams {
+        .Engage
+    } else {
+        .Standoff
+    }
+    let race = r.races[g.empires[e].race].id.clone()
+    let word = hull_word(d.hull)
+    Stack {
+        side, owner: e, design: k, name: d.name.clone(),
+        model: if d.special == .Colony { "colony" } else { "${race}_$word" },
+        hull: d.hull, count: n, start: n, top: d.hp, hp: d.hp,
+        shield: d.shield, attack: d.attack, dodge: d.dodge, ecm: d.ecm.to_i64(),
+        speed: 7.0 + d.warp.to_f64() * 1.6 + d.man.to_f64() * 1.5,
+        repair: lv(g, e, .Repair).to_f64() / 100.0,
+        guns: move guns, x: 0.0, y: 0.0, stance,
+    }
+}
+
+priv fn monster(g: Game, star: u64) -> Stack {
+    let hp = std.num.max(g.stars[star].guard_hp, 1.0)
+    let base = Stack {
+        side: 1, owner: NOBODY, design: NOWHERE, name: "", model: "", hull: 3, count: 1, start: 1,
+        top: hp, hp, shield: 0, attack: 2, dodge: 0, ecm: 0, speed: 8.0, repair: 0.0, guns: [], x: 0.0, y: 0.0,
+    }
+    match g.stars[star].guard {
+        1 => Stack {
+            name: "The Warden", model: "warden", hp: 4200.0, shield: 7, attack: 7, dodge: 2, ecm: 3, speed: 10.0,
+            guns: [Gun { w: 10, n: 30, ammo: 0 }, Gun { w: 8, n: 12, ammo: 0 }, Gun { w: 11, n: 30, ammo: 5 }], ..base
+        }
+        2 => Stack {
+            name: "Rift Corsairs", model: "pirate", hull: 1, count: 4, start: 4, top: 22.5, hp: 22.5, attack: 1, dodge: 2, speed: 12.0,
+            guns: [Gun { w: 0, n: 5, ammo: 0 }, Gun { w: 1, n: 2, ammo: 3 }], ..base
+        }
+        _ => Stack {
+            name: "Rift Leviathan", model: "leviathan", hp: 700.0, shield: 1, attack: 2, dodge: 1, speed: 9.0, repair: 0.02,
+            guns: [Gun { w: 5, n: 14, ammo: 0 }], ..base
+        }
+    }
+}
+
+/// Set up a battle. `foe` is the defender, or NOBODY for a monster.
+pub fn muster(g: Game, r: Rules, star: u64, attacker: u64, foe: u64) -> Battle {
+    let b = Battle { star, sides: [attacker, foe], stacks: [] }
+    for side in 0u64..2 {
+        let e = b.sides[side]
+        if e == NOBODY {
+            b.stacks.push(monster(g, star))
+            continue
+        }
+        let ships = ships_at(g, e, star)
+        for k in 0..ships.len() {
+            if ships[k] > 0 { b.stacks.push(stack_of(g, r, e, k, ships[k], side)) }
+        }
+        if side == 1 && g.stars[star].owner == e {
+            let best: u64 = 1
+            for w in 0..r.weapons.len() {
+                if r.weapons[w].kind == .Missile && knows_weapon(g, r, e, w) { best = w }
+            }
+            let n = g.stars[star].bases.to_u64()
+            let hp = 45.0 * armor_mult(lv(g, e, .Armor))
+            b.stacks.push(Stack {
+                side: 1, owner: e, design: NOWHERE, name: g.stars[star].name.clone(), model: "planet", hull: 3,
+                count: n, start: n, top: hp, hp,
+                shield: lv(g, e, .Shield) + g.stars[star].pshield,
+                attack: lv(g, e, .Comp).to_i64() + 1, dodge: -2, ecm: 0, speed: 0.0, repair: 0.0,
+                guns: [Gun { w: best, n: 3, ammo: 99 }],
+                x: 0.0, y: 0.0, planet: true,
+            })
+        }
+    }
+    deploy(mut b)
+    b
+}
+
+priv fn deploy(mut b: Battle) {
+    for side in 0u64..2 {
+        let n: u64 = 0
+        for s in b.stacks {
+            if s.side == side && !s.planet { n += 1 }
+        }
+        let k: u64 = 0
+        for i in 0..b.stacks.len() {
+            if b.stacks[i].side != side { continue }
+            if b.stacks[i].planet {
+                b.stacks[i].x = 94.0
+                b.stacks[i].y = FIELD_H * 0.5
+                continue
+            }
+            k += 1
+            b.stacks[i].x = if side == 0 { 8.0 } else { 80.0 }
+            b.stacks[i].y = FIELD_H * k.to_f64() / (n + 1).to_f64()
+        }
+    }
+}
+
+/// Is this stack still able to fight or be shot at?
+pub fn standing(s: Stack) -> bool { !s.gone && s.count > 0 }
+
+priv fn side_alive(b: Battle, side: u64) -> bool {
+    for s in b.stacks {
+        if s.side == side && standing(s) && (s.guns.len() > 0) { return true }
+    }
+    false
+}
+
+/// Nearest dangerous enemy, unless ordered otherwise. Assault stacks go for the planet.
+priv fn choose_target(b: Battle, i: u64) -> u64 {
+    let me = b.stacks[i]
+    if me.aim < b.stacks.len() && b.stacks[me.aim].side != me.side && standing(b.stacks[me.aim]) { return me.aim }
+    let best = NOWHERE
+    let score = 1.0e9
+    for j in 0..b.stacks.len() {
+        let o = b.stacks[j]
+        if o.side == me.side || !standing(o) { continue }
+        let v = dist(me.x, me.y, o.x, o.y)
+        if o.guns.len() == 0 { v += 60.0 }
+        // Big guns prefer big targets; swatting fighters with a dreadnought is waste.
+        if me.hull >= 2 && o.hull == 0 { v += 12.0 }
+        if me.stance == .Assault && o.planet { v -= 200.0 }
+        if v < score {
+            score = v
+            best = j
+        }
+    }
+    best
+}
+
+/// Where the planet sits, when the attackers can still bomb a world with no bases left.
+priv fn planet_ix(b: Battle) -> u64 {
+    for j in 0..b.stacks.len() {
+        if b.stacks[j].planet { return j }
+    }
+    NOWHERE
+}
+
+priv fn hit_odds(attack: i64, dodge: i64) -> f64 {
+    std.num.clamp(0.55 + (attack - dodge).to_f64() * 0.08, 0.08, 0.96)
+}
+
+/// Resolve `shots` shots; returns `(hits, damage, kills)`. No shot can kill more than one ship.
+priv fn strike(mut g: Game, mut b: Battle, to: u64, shots: u64, lo: u64, hi: u64, odds: f64, pierce: f64) -> (u64, f64, u64) {
+    let hits: u64 = 0
+    let total = 0.0
+    let kills: u64 = 0
+    // Large volleys are rolled in groups so a thousand lasers cost no more than two hundred.
+    let group = shots / 160 + 1
+    let left = shots
+    let shield = b.stacks[to].shield.to_f64() * (1.0 - pierce)
+    while left > 0 && b.stacks[to].count > 0 {
+        let n = std.num.min(group, left)
+        left -= n
+        if chance(mut g) >= odds { continue }
+        let raw = (lo + roll(mut g, hi - lo + 1)).to_f64() - shield
+        if raw <= 0.0 { continue }
+        for _ in 0..n {
+            if b.stacks[to].count == 0 { break }
+            hits += 1
+            let dealt = std.num.min(raw, b.stacks[to].top)
+            total += dealt
+            b.stacks[to].top -= raw
+            if b.stacks[to].top <= 0.0 {
+                b.stacks[to].count -= 1
+                b.stacks[to].top = b.stacks[to].hp
+                kills += 1
+            }
+        }
+    }
+    (hits, total, kills)
+}
+
+priv fn fallen(mut b: Battle, i: u64) {
+    if b.stacks[i].count == 0 {
+        b.beats.push(Beat { act: .Die, a: i, x: b.stacks[i].x, y: b.stacks[i].y })
+    }
+}
+
+/// Advance one round.
+pub fn fight_round(mut g: Game, r: Rules, mut b: Battle) {
+    if b.over { return }
+    b.round += 1
+    b.beats = []
+    // Computer-run sides withdraw when hopeless.
+    for side in 0u64..2 { morale(g, r, mut b, side) }
+
+    // Salvos in flight move first.
+    let k: u64 = 0
+    while k < b.salvos.len() {
+        let to = b.salvos[k].to
+        let speed = 26.0
+        if !standing(b.stacks[to]) {
+            b.salvos.swap_remove(k) catch { NotFound => return }
+            continue
+        }
+        let tx = b.stacks[to].x
+        let ty = b.stacks[to].y
+        let d = dist(b.salvos[k].x, b.salvos[k].y, tx, ty)
+        if d <= speed {
+            let w = b.salvos[k].w
+            let n = b.salvos[k].n
+            let odds = hit_odds(b.salvos[k].attack + 2, b.stacks[to].dodge + b.stacks[to].ecm)
+            let (hits, dmg, kills) = strike(mut g, mut b, to, n, r.weapons[w].lo, r.weapons[w].hi, odds, 0.0)
+            b.beats.push(Beat { act: .Hit, a: b.salvos[k].id, b: to, w, n, hits, dmg, kills, x: tx, y: ty })
+            fallen(mut b, to)
+            b.salvos.swap_remove(k) catch { NotFound => return }
+            continue
+        }
+        b.salvos[k].left -= speed
+        if b.salvos[k].left <= 0.0 {
+            b.beats.push(Beat { act: .Hit, a: b.salvos[k].id, b: to, w: b.salvos[k].w, n: b.salvos[k].n, x: b.salvos[k].x, y: b.salvos[k].y })
+            b.salvos.swap_remove(k) catch { NotFound => return }
+            continue
+        }
+        b.salvos[k].x += (tx - b.salvos[k].x) / d * speed
+        b.salvos[k].y += (ty - b.salvos[k].y) / d * speed
+        b.beats.push(Beat { act: .Fly, a: b.salvos[k].id, b: to, x: b.salvos[k].x, y: b.salvos[k].y })
+        k += 1
+    }
+
+    // Fast stacks act first; ties go to the defender.
+    let order: Vec<u64> = []
+    for i in 0..b.stacks.len() { order.push(i) }
+    let pace: Vec<f64> = []
+    for s in b.stacks { pace.push(s.speed + s.side.to_f64() * 0.1) }
+    order.sort_by { p, q => if pace[p] > pace[q] { .Less } else if pace[p] < pace[q] { .Greater } else { p.cmp(q) } }
+    for i in order {
+        if standing(b.stacks[i]) { act(mut g, r, mut b, i) }
+    }
+    for i in 0..b.stacks.len() {
+        if standing(b.stacks[i]) && b.stacks[i].repair > 0.0 && b.stacks[i].top < b.stacks[i].hp {
+            b.stacks[i].top = std.num.min(b.stacks[i].top + b.stacks[i].hp * b.stacks[i].repair, b.stacks[i].hp)
+            b.beats.push(Beat { act: .Fix, a: i })
+        }
+    }
+
+    let first = side_alive(b, 0)
+    let second = side_alive(b, 1)
+    if !first || !second || b.round >= MAX_ROUNDS {
+        b.over = true
+        b.winner = if first && !second { 0 } else { 1 }
+        // Bombers left alone over an undefended world finish their run.
+        if b.winner == 0 { last_run(mut g, r, mut b) }
+    }
+}
+
+priv fn act(mut g: Game, r: Rules, mut b: Battle, i: u64) {
+    let side = b.stacks[i].side
+    let speed = b.stacks[i].speed
+    if b.stacks[i].stance == .Retreat && speed > 0.0 {
+        b.stacks[i].x += if side == 0 { -speed * 1.6 } else { speed * 1.6 }
+        b.beats.push(Beat { act: .Move, a: i, x: b.stacks[i].x, y: b.stacks[i].y })
+        if b.stacks[i].x < -4.0 || b.stacks[i].x > FIELD_W + 4.0 {
+            b.stacks[i].gone = true
+            b.beats.push(Beat { act: .Flee, a: i, x: b.stacks[i].x, y: b.stacks[i].y })
+        }
+        return
+    }
+    let bombing = b.stacks[i].stance == .Assault && side == 0
+    let world = planet_ix(b)
+    let to = choose_target(b, i)
+    let goal = if bombing && world != NOWHERE { world } else { to }
+    if goal == NOWHERE { return }
+    if speed > 0.0 {
+        let gx = b.stacks[goal].x
+        let gy = b.stacks[goal].y
+        let d = dist(b.stacks[i].x, b.stacks[i].y, gx, gy)
+        let want = if bombing { 8.0 } else { match b.stacks[i].stance {
+            .Standoff => 48.0
+            _ => 14.0
+        } }
+        let step = std.num.clamp(d - want, -speed * 0.7, speed)
+        if d > 0.5 && (step > 0.5 || step < -0.5) {
+            let nx = b.stacks[i].x + (gx - b.stacks[i].x) / d * step
+            let ny = b.stacks[i].y + (gy - b.stacks[i].y) / d * step
+            // Formation keeping: slide apart from friends instead of stacking up.
+            for j in 0..b.stacks.len() {
+                if j != i && b.stacks[j].side == side && standing(b.stacks[j]) && dist(nx, ny, b.stacks[j].x, b.stacks[j].y) < 7.0 {
+                    ny += if i > j { 4.0 } else { -4.0 }
+                }
+            }
+            b.stacks[i].x = std.num.clamp(nx, 2.0, FIELD_W - 2.0)
+            b.stacks[i].y = std.num.clamp(ny, 3.0, FIELD_H - 3.0)
+            b.beats.push(Beat { act: .Move, a: i, x: b.stacks[i].x, y: b.stacks[i].y })
+        }
+    }
+    for q in 0..b.stacks[i].guns.len() {
+        let gun = b.stacks[i].guns[q]
+        let kind = r.weapons[gun.w].kind
+        let range = r.weapons[gun.w].range
+        let shots = gun.n * b.stacks[i].count
+        if r.weapons[gun.w].ammo > 0 && gun.ammo == 0 { continue }
+        if kind == .Bomb {
+            if world == NOWHERE || side != 0 { continue }
+            if dist(b.stacks[i].x, b.stacks[i].y, b.stacks[world].x, b.stacks[world].y) > range + 2.0 { continue }
+            b.stacks[i].guns[q].ammo -= 1
+            drop_bombs(mut g, r, mut b, i, world, gun.w, shots)
+            continue
+        }
+        let aim = choose_target(b, i)
+        if aim == NOWHERE { return }
+        let d = dist(b.stacks[i].x, b.stacks[i].y, b.stacks[aim].x, b.stacks[aim].y)
+        if d > range { continue }
+        if r.weapons[gun.w].ammo > 0 { b.stacks[i].guns[q].ammo -= 1 }
+        if kind == .Beam {
+            let odds = hit_odds(b.stacks[i].attack, b.stacks[aim].dodge) - d / range * 0.12
+            let (hits, dmg, kills) = strike(mut g, mut b, aim, shots, r.weapons[gun.w].lo, r.weapons[gun.w].hi, odds, 0.0)
+            b.beats.push(Beat { act: .Fire, a: i, b: aim, w: gun.w, n: shots, hits, dmg, kills })
+            fallen(mut b, aim)
+        } else {
+            b.next += 1
+            let s = Salvo { id: b.next, from: i, to: aim, w: gun.w, n: shots, attack: b.stacks[i].attack, x: b.stacks[i].x, y: b.stacks[i].y, left: range + 26.0 }
+            b.beats.push(Beat { act: .Launch, a: i, b: aim, w: gun.w, n: shots, hits: s.id })
+            b.salvos.push(move s)
+        }
+    }
+}
+
+/// Bombs hit missile bases while any stand, then people and factories.
+priv fn drop_bombs(mut g: Game, r: Rules, mut b: Battle, i: u64, world: u64, w: u64, shots: u64) {
+    let lo = r.weapons[w].lo
+    let hi = r.weapons[w].hi
+    if b.stacks[world].count > 0 {
+        let odds = hit_odds(b.stacks[i].attack, -2)
+        let (hits, dmg, kills) = strike(mut g, mut b, world, shots, lo, hi, odds, 0.3)
+        b.beats.push(Beat { act: .Bomb, a: i, b: world, w, n: shots, hits, dmg, kills })
+        fallen(mut b, world)
+        return
+    }
+    let mean = std.num.max((lo + hi).to_f64() * 0.5 - b.stacks[world].shield.to_f64() * 0.7, 0.5)
+    let dmg = mean * shots.to_f64() * 0.6
+    b.pop_lost += dmg * 0.012
+    b.fac_lost += dmg * 0.03
+    b.beats.push(Beat { act: .Bomb, a: i, b: world, w, n: shots, hits: shots, dmg })
+}
+
+priv fn last_run(mut g: Game, r: Rules, mut b: Battle) {
+    let world = planet_ix(b)
+    if world == NOWHERE { return }
+    for i in 0..b.stacks.len() {
+        if b.stacks[i].side != 0 || !standing(b.stacks[i]) || b.stacks[i].stance != .Assault { continue }
+        for q in 0..b.stacks[i].guns.len() {
+            let gun = b.stacks[i].guns[q]
+            if r.weapons[gun.w].kind == .Bomb && gun.ammo > 0 {
+                drop_bombs(mut g, r, mut b, i, world, gun.w, gun.n * b.stacks[i].count * std.num.min(gun.ammo, 4))
+            }
+        }
+    }
+}
+
+/// Rough fighting value of one side as it stands.
+pub fn side_value(r: Rules, b: Battle, side: u64) -> f64 {
+    let total = 0.0
+    for s in b.stacks {
+        if s.side != side || !standing(s) { continue }
+        let fire = 0.0
+        for q in s.guns {
+            let w = r.weapons[q.w]
+            if w.kind != .Bomb && (w.ammo == 0 || q.ammo > 0) { fire += (w.lo + w.hi).to_f64() * 0.5 * q.n.to_f64() }
+        }
+        let n = s.count.to_f64()
+        total += std.f64.sqrt(fire * n * (1.0 + s.attack.to_f64() * 0.1) * s.hp * n * (1.0 + s.shield.to_f64() * 0.15) + 0.01)
+    }
+    total
+}
+
+priv fn morale(g: Game, r: Rules, mut b: Battle, side: u64) {
+    let e = b.sides[side]
+    if e == NOBODY || b.round < 3 { return }
+    if g.empires[e].human && !b.auto { return }
+    let mine = side_value(r, b, side)
+    let theirs = side_value(r, b, 1 - side)
+    let nerve = match g.empires[e].persona {
+        .Aggressive | .Ruthless => 0.22
+        .Pacifist => 0.45
+        _ => 0.33
+    }
+    if mine < theirs * nerve {
+        for i in 0..b.stacks.len() {
+            if b.stacks[i].side == side && b.stacks[i].speed > 0.0 { b.stacks[i].stance = .Retreat }
+        }
+    }
+}
+
+/// Apply a finished battle to the galaxy: losses, retreats, ruined worlds, dead monsters.
+pub fn settle(mut g: Game, r: Rules, b: Battle) {
+    for side in 0u64..2 {
+        let e = b.sides[side]
+        if e == NOBODY {
+            let hp = 0.0
+            for s in b.stacks {
+                if s.side == side && standing(s) { hp += (s.count - 1).to_f64() * s.hp + s.top }
+            }
+            if hp <= 0.0 {
+                slay(mut g, r, b.star, b.sides[1 - side])
+            } else {
+                // Monsters heal some of the damage between visits, not all of it.
+                g.stars[b.star].guard_hp = hp
+            }
+            continue
+        }
+        for k in 0..g.empires[e].designs.len() {
+            let left: u64 = 0
+            let had: u64 = 0
+            for s in b.stacks {
+                if s.side == side && !s.planet && s.design == k {
+                    left += s.count
+                    had += s.start
+                }
+            }
+            if had > left { lose_ships(mut g, e, b.star, k, had - left) }
+        }
+        let beaten = b.winner != side
+        if beaten { send_home(mut g, e, b.star) }
+    }
+    let world = planet_ix(b)
+    if world != NOWHERE {
+        let e = b.sides[1]
+        g.stars[b.star].bases -= (b.stacks[world].start - b.stacks[world].count).to_f64()
+        g.stars[b.star].bases = std.num.max(g.stars[b.star].bases, 0.0)
+        g.stars[b.star].pop -= b.pop_lost
+        g.stars[b.star].fac = std.num.max(g.stars[b.star].fac - b.fac_lost, 0.0)
+        if g.stars[b.star].pop < 1.0 {
+            let name = g.stars[b.star].name.clone()
+            raze(mut g, b.star)
+            tell_all(mut g, "war", "$name is ash", "Bombardment left nobody alive on $name.", "invasion", b.star, e)
+        }
+    }
+    drop_empty(mut g)
+}
+
+/// Empty a world of its owner.
+pub fn raze(mut g: Game, i: u64) {
+    g.stars[i].owner = NOBODY
+    g.stars[i].pop = 0.0
+    g.stars[i].fac = 0.0
+    g.stars[i].bases = 0.0
+    g.stars[i].pshield = 0
+    g.stars[i].waste = 0.0
+    g.stars[i].done = 0.0
+    g.stars[i].def_done = 0.0
+    g.stars[i].plague = 0
+}
+
+priv fn slay(mut g: Game, r: Rules, star: u64, by: u64) {
+    let kind = g.stars[star].guard
+    g.stars[star].guard = 0
+    g.stars[star].guard_hp = 0.0
+    let name = g.stars[star].name.clone()
+    if by == NOBODY { return }
+    let who = g.empires[by].name.clone()
+    match kind {
+        1 => {
+            // The Throneworld's vaults: two of the best techs nobody has.
+            let gift = best_unknown(g, r, by)
+            if gift != NOWHERE { learn(mut g, r, by, gift) }
+            let more = best_unknown(g, r, by)
+            if more != NOWHERE { learn(mut g, r, by, more) }
+            tell_all(mut g, "throne", "The Warden has fallen", "$who broke the guardian of Aeon. The Throneworld lies open.", "throneworld", star, by)
+        }
+        2 => {
+            g.empires[by].bank += 150.0
+            tell(mut g, by, "win", "Corsairs scattered", "The den at $name is broken. Its hoard adds 150 credits to the treasury.", "pirates", star, by)
+        }
+        _ => tell(mut g, by, "win", "The Leviathan is dead", "$name is safe to settle, and its bones are richer than any mine.", "leviathan", star, by)
+    }
+}
+
+pub fn best_unknown(g: Game, r: Rules, e: u64) -> u64 {
+    let best = NOWHERE
+    let top: u64 = 0
+    for i in 0..r.techs.len() {
+        if !g.empires[e].known[i] && r.techs[i].level > top && r.techs[i].level <= 8 {
+            top = r.techs[i].level
+            best = i
+        }
+    }
+    best
+}
+
+priv fn lose_ships(mut g: Game, e: u64, star: u64, k: u64, n: u64) {
+    let left = n
+    for i in 0..g.fleets.len() {
+        let here = g.fleets[i].owner == e && g.fleets[i].at == star && g.fleets[i].dest == NOWHERE && k < g.fleets[i].ships.len()
+        if here && left > 0 {
+            let cut = std.num.min(left, g.fleets[i].ships[k])
+            g.fleets[i].ships[k] -= cut
+            left -= cut
+        }
+    }
+}
+
+/// Beaten fleets run for the nearest friendly world; with none left they are lost.
+pub fn send_home(mut g: Game, e: u64, star: u64) {
+    let best = NOWHERE
+    let near = 1.0e9
+    for i in 0..g.stars.len() {
+        if i != star && g.stars[i].owner == e {
+            let d = star_dist(g, i, star)
+            if d < near {
+                near = d
+                best = i
+            }
+        }
+    }
+    for i in 0..g.fleets.len() {
+        if g.fleets[i].owner == e && g.fleets[i].at == star && g.fleets[i].dest == NOWHERE {
+            if best == NOWHERE {
+                for k in 0..g.fleets[i].ships.len() { g.fleets[i].ships[k] = 0 }
+            } else {
+                g.fleets[i].dest = best
+                g.fleets[i].at = NOWHERE
+            }
+        }
+    }
+}

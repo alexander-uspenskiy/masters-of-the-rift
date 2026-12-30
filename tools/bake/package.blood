@@ -1,0 +1,6 @@
+Package {
+    name: "bake"
+    version: "0.1.0"
+    entry: "bake.main"
+    deps: [Dep { name: "noise", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "audio", source: .Blood }]
+}

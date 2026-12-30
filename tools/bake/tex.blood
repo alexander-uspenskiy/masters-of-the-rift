@@ -1,0 +1,365 @@
+namespace bake
+
+const PI: f32 = 3.14159265
+
+@derive(Copy)
+pub struct Rgb {
+    r: f32
+    g: f32
+    b: f32
+}
+
+priv fn rgb(r: f32, g: f32, b: f32) -> Rgb { Rgb { r: r / 255.0, g: g / 255.0, b: b / 255.0 } }
+
+priv fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    Rgb { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t }
+}
+
+priv fn add_scaled(a: Rgb, b: Rgb, k: f32) -> Rgb {
+    Rgb { r: a.r + b.r * k, g: a.g + b.g * k, b: a.b + b.b * k }
+}
+
+pub fn sat(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+
+/// Cubic ramp from 0 at `a` to 1 at `b`.
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = sat((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn byte(x: f32) -> u8 { std.f32.clamp(x * 255.0 + 0.5, 0.0, 255.0).to_u8() }
+
+/// Integer hash of a lattice point to [0, 1).
+@overflow(wrap)
+pub fn hash01(a: u32, b: u32, seed: u32) -> f32 {
+    let h: u32 = seed ^ (a * 0x27d4_eb2d)
+    h = (h ^ (h >> 15)) * 0x85eb_ca6b
+    h ^= b * 0x1656_67b1
+    h = (h ^ (h >> 13)) * 0xc2b2_ae35
+    h ^= h >> 16
+    (h >> 8).to_f32() / 16_777_216.0
+}
+
+priv fn fbm3(x: f32, y: f32, z: f32, octaves: u32, seed: u32) -> f32 {
+    let n = noise.Noise { seed }
+    n.fractal3(x, y, z, noise.Fractal { basis: .Perlin, kind: .Fbm, octaves, lacunarity: 2.03, gain: 0.55 }).value
+}
+
+priv fn ridged3(x: f32, y: f32, z: f32, octaves: u32, seed: u32) -> f32 {
+    let n = noise.Noise { seed }
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let f: f32 = 1.0
+    let weight: f32 = 1.0
+    for _ in 0..octaves {
+        let v = 1.0 - std.f32.abs(n.perlin3(x * f, y * f, z * f).value)
+        let s = v * v * v * weight
+        weight = sat(s * 1.8)
+        sum += s * amp
+        amp *= 0.55
+        f *= 2.07
+    }
+    sum
+}
+
+/// Nebula colours: two cloud hues, a hot core and a fringe.
+@derive(Copy)
+pub struct Palette {
+    cloud_a: Rgb
+    cloud_b: Rgb
+    core: Rgb
+    fringe: Rgb
+    seed: u32
+}
+
+pub fn palette(index: u64) -> Palette {
+    if index == 0 {
+        Palette { cloud_a: rgb(38.0, 44.0, 128.0), cloud_b: rgb(12.0, 112.0, 128.0),
+            core: rgb(232.0, 48.0, 172.0), fringe: rgb(64.0, 150.0, 215.0), seed: 1301 }
+    } else if index == 1 {
+        Palette { cloud_a: rgb(172.0, 24.0, 32.0), cloud_b: rgb(214.0, 92.0, 8.0),
+            core: rgb(255.0, 172.0, 58.0), fringe: rgb(30.0, 62.0, 150.0), seed: 4177 }
+    } else {
+        Palette { cloud_a: rgb(6.0, 148.0, 90.0), cloud_b: rgb(92.0, 34.0, 156.0),
+            core: rgb(120.0, 232.0, 178.0), fringe: rgb(156.0, 74.0, 204.0), seed: 9011 }
+    }
+}
+
+/// Colour of the sky in unit direction (x, y, z). Sampling 3D noise on the
+/// sphere keeps the equirectangular map seamless and free of pole pinching.
+pub fn nebula_colour(p: Palette, x: f32, y: f32, z: f32) -> Rgb {
+    let s = p.seed
+    // Domain warp.
+    let qx = fbm3(x * 1.7, y * 1.7, z * 1.7, 4, s + 1)
+    let qy = fbm3(x * 1.7 + 5.2, y * 1.7 + 1.3, z * 1.7 + 2.8, 4, s + 2)
+    let qz = fbm3(x * 1.7 + 1.7, y * 1.7 + 9.2, z * 1.7 + 4.1, 4, s + 3)
+    let wx = x + qx * 0.75
+    let wy = y + qy * 0.75
+    let wz = z + qz * 0.75
+
+    // Where nebulosity exists at all: large regions, leaving most sky dark.
+    let regions = smooth(-0.14, 0.34, fbm3(wx * 1.15, wy * 1.15, wz * 1.15, 4, s + 4))
+    let body = fbm3(wx * 2.6, wy * 2.6, wz * 2.6, 7, s + 5)
+    let cloud = regions * smooth(-0.34, 0.4, body)
+    let hue = smooth(-0.14, 0.14, fbm3(wx * 1.4 + 3.0, wy * 1.4, wz * 1.4, 4, s + 6))
+    let fil = ridged3(wx * 3.1, wy * 3.1, wz * 3.1, 6, s + 7)
+
+    let c = rgb(3.0, 4.0, 11.0)
+    let haze = smooth(-0.35, 0.5, qx + qy)
+    c = add_scaled(c, p.cloud_a, haze * 0.06)
+
+    let base = mix(p.cloud_a, p.cloud_b, hue)
+    c = add_scaled(c, base, cloud * cloud * 1.35 + cloud * 0.16)
+    // Wispy filaments inside the clouds, tinted by the fringe colour.
+    let edge = regions * (1.0 - smooth(0.1, 0.75, cloud))
+    c = add_scaled(c, p.fringe, fil * fil * edge * 0.9)
+    c = add_scaled(c, base, fil * cloud * 0.45)
+
+    // Hot cores: rare and bright.
+    let heat = smooth(-0.14, 0.24, fbm3(wx * 2.3 + 11.0, wy * 2.3, wz * 2.3, 5, s + 8))
+    let core = heat * smooth(0.12, 0.85, cloud)
+    c = add_scaled(c, p.core, core * core * (0.95 + 1.9 * fil))
+
+    // Dark dust lanes cut across the bright parts.
+    let dx = x + qz * 1.1
+    let dy = y + qx * 1.1
+    let dz = z + qy * 1.1
+    let lane = ridged3(dx * 2.4 + 7.0, dy * 3.4, dz * 2.4, 6, s + 9)
+    let patch = smooth(-0.15, 0.3, fbm3(dx * 2.0, dy * 2.0 + 4.0, dz * 2.0, 4, s + 10))
+    let dust = smooth(0.2, 0.62, lane) * patch
+    let keep = 1.0 - 0.86 * dust
+
+    // Soft shoulder so bright areas never blow out.
+    Rgb {
+        r: 0.86 * (1.0 - std.f32.exp(-1.8 * c.r * keep)),
+        g: 0.86 * (1.0 - std.f32.exp(-1.8 * c.g * keep)),
+        b: 0.86 * (1.0 - std.f32.exp(-1.8 * c.b * keep)),
+    }
+}
+
+/// Equirectangular RGBA nebula of `w` by `h` pixels.
+pub fn nebula_pixels(p: Palette, w: u64, h: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let px: Vec<u8> = Vec.filled(w * h * 4, 255)
+    std.tasks.par_for_chunks_mut(mut px, w * 4, { y, row =>
+        let lat = PI * 0.5 - (y.to_f32() + 0.5) / h.to_f32() * PI
+        let cl = std.f32.cos(lat)
+        let sl = std.f32.sin(lat)
+        for x in 0..w {
+            let lon = (x.to_f32() + 0.5) / w.to_f32() * 2.0 * PI
+            let c = nebula_colour(p, cl * std.f32.cos(lon), sl, cl * std.f32.sin(lon))
+            // Sub-LSB dither against banding in the dark gradients.
+            let d = (hash01(x.to_u32(), y.to_u32(), p.seed) - 0.5) / 255.0
+            row[x * 4] = byte(c.r + d)
+            row[x * 4 + 1] = byte(c.g + d)
+            row[x * 4 + 2] = byte(c.b + d)
+        }
+    })
+    px
+}
+
+/// Tileable noise: R perlin fbm, G worley F1, B fine fbm, A opaque.
+pub fn noise_pixels(size: u64) -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity(size * size * 4)
+    let inv = 1.0 / size.to_f32()
+    for y in 0..size {
+        for x in 0..size {
+            let u = x.to_f32() * inv
+            let v = y.to_f32() * inv
+            let r = noise.periodic_fbm2(u * 6.0, v * 6.0, 6, 6, 6, 0.55, 11)
+            let g = noise.periodic_worley2(u * 12.0, v * 12.0, 12, 12, 1.0, 23).f1
+            let b = noise.periodic_fbm2(u * 48.0, v * 48.0, 48, 48, 4, 0.6, 37)
+            px.push(byte(0.5 + r * 0.95))
+            px.push(byte(g * 0.95))
+            px.push(byte(0.5 + b * 0.95))
+            px.push(255)
+        }
+    }
+    px
+}
+
+/// A hull plate in pixel units; it may cross the texture edge and wraps around.
+@derive(Copy)
+pub struct Plate {
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+}
+
+/// Plates that exactly cover a `size` square torus: offset courses of
+/// random height and width, each plate split further at random.
+pub fn hull_plates(size: u64, seed: u32) -> Vec<Plate> {
+    let out: Vec<Plate> = []
+    let heights: [u64; 8] = [144, 96, 176, 112, 128, 80, 160, 128]
+    let y: u64 = 0
+    for row in 0u64..8 {
+        let h = heights[row] * size / 1024
+        let x = (hash01(row.to_u32(), 0, seed) * size.to_f32()).to_u64()
+        let used: u64 = 0
+        let col: u32 = 0
+        while used < size {
+            let w = (96.0 + hash01(row.to_u32(), col + 1, seed) * 190.0).to_u64() * size / 1024
+            if used + w + size / 12 > size { w = size - used }
+            split_plate(mut out, Plate { x: (x + used) % size, y, w, h }, seed + row.to_u32() * 97 + col, 0)
+            used += w
+            col += 1
+        }
+        y += h
+    }
+    out
+}
+
+priv fn split_plate(mut out: Vec<Plate>, p: Plate, seed: u32, depth: u32) {
+    let roll = hash01(seed, depth, 5501)
+    let min_side: u64 = 40
+    if depth < 3 && roll < 0.62 - 0.12 * depth.to_f32() {
+        let t = 0.3 + 0.4 * hash01(seed, depth, 7703)
+        if p.w > p.h && p.w >= min_side * 2 {
+            let a = (p.w.to_f32() * t).to_u64()
+            split_plate(mut out, Plate { x: p.x, y: p.y, w: a, h: p.h }, seed * 31 % 100_003 + 1, depth + 1)
+            split_plate(mut out, Plate { x: p.x + a, y: p.y, w: p.w - a, h: p.h }, seed * 37 % 100_003 + 2, depth + 1)
+            return
+        }
+        if p.h >= min_side * 2 {
+            let a = (p.h.to_f32() * t).to_u64()
+            split_plate(mut out, Plate { x: p.x, y: p.y, w: p.w, h: a }, seed * 41 % 100_003 + 3, depth + 1)
+            split_plate(mut out, Plate { x: p.x, y: p.y + a, w: p.w, h: p.h - a }, seed * 43 % 100_003 + 4, depth + 1)
+            return
+        }
+    }
+    out.push(p)
+}
+
+/// Ship panelling: R panel lines and fittings, G per-panel brightness, B grime.
+pub fn hull_pixels(size: u64) -> Vec<u8> {
+    let line: Vec<f32> = Vec.filled(size * size, 0.0)
+    let shade: Vec<f32> = Vec.filled(size * size, 0.5)
+    let wear: Vec<f32> = Vec.filled(size * size, 0.0)
+    let plates = hull_plates(size, 77)
+    for i in 0..plates.len() {
+        let p = plates[i]
+        let id = i.to_u32()
+        let tone = 0.34 + 0.4 * hash01(id, 1, 91)
+        let kind = hash01(id, 2, 91)
+        for ly in 0..p.h {
+            for lx in 0..p.w {
+                let at = (p.y + ly) % size * size + (p.x + lx) % size
+                let dx = std.num.min(lx, p.w - 1 - lx)
+                let dy = std.num.min(ly, p.h - 1 - ly)
+                let d = std.num.min(dx, dy)
+                let l: f32 = if d == 0 { 1.0 } else if d == 1 { 0.6 } else { 0.0 }
+                let g = tone
+                // Rivets along the long edges.
+                if dy >= 4 && dy <= 6 && dx >= 4 && lx % 18 >= 8 && lx % 18 <= 10 && kind < 0.45 {
+                    l = std.f32.max(l, 0.7)
+                }
+                // Inset hatch.
+                if kind > 0.84 && p.w > 56 && p.h > 56 {
+                    if dx >= 12 && dy >= 12 {
+                        g = tone - 0.1
+                        if dx < 14 || dy < 14 { l = 0.85 }
+                    }
+                }
+                // Vent slats.
+                if kind > 0.66 && kind < 0.76 && p.w > 48 && p.h > 36 {
+                    if lx >= 10 && lx < p.w / 2 && ly >= 10 && ly < p.h - 10 && ly % 7 < 3 {
+                        l = 0.9
+                        g = tone - 0.16
+                    }
+                }
+                line[at] = l
+                shade[at] = g
+                // Grime gathers in the seams and streaks below the top edge.
+                let near = 1.0 - smooth(0.0, 16.0, d.to_f32())
+                let run = (1.0 - smooth(0.0, 60.0, ly.to_f32()))
+                    * hash01((p.x + lx).to_u32() / 3, id, 13)
+                wear[at] = near * 0.34 + run * 0.28
+            }
+        }
+    }
+    let px: Vec<u8> = Vec.with_capacity(size * size * 4)
+    let inv = 1.0 / size.to_f32()
+    for y in 0..size {
+        for x in 0..size {
+            let at = y * size + x
+            let u = x.to_f32() * inv
+            let v = y.to_f32() * inv
+            let blot = noise.periodic_fbm2(u * 5.0, v * 5.0, 5, 5, 6, 0.6, 201)
+            let fine = noise.periodic_fbm2(u * 96.0, v * 96.0, 96, 96, 3, 0.6, 203)
+            let streak = noise.periodic_fbm2(u * 64.0, v * 6.0, 64, 6, 4, 0.55, 205)
+            let grime = wear[at] + 0.2 + blot * 0.6 + fine * 0.28 + std.f32.max(streak, 0.0) * 0.45
+            px.push(byte(line[at]))
+            px.push(byte(shade[at] + fine * 0.06 + blot * 0.05))
+            px.push(byte(grime))
+            px.push(255)
+        }
+    }
+    px
+}
+
+@derive(Copy)
+priv struct Blob {
+    x: f32
+    y: f32
+    r: f32
+}
+
+/// White puffs with alpha in a `grid` by `grid` atlas of `cell` pixel squares.
+pub fn smoke_pixels(grid: u64, cell: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let size = grid * cell
+    let px: Vec<u8> = Vec.filled(size * size * 4, 255)
+    std.tasks.par_for_chunks_mut(mut px, size * 4, { y, row =>
+        for gx in 0..grid {
+            let id = (y / cell * grid + gx).to_u32()
+            let blobs: Vec<Blob> = []
+            for k in 0u32..11 {
+                let a = hash01(id, k, 601) * 2.0 * PI
+                let d = std.f32.sqrt(hash01(id, k, 602)) * 0.46
+                let r = 0.2 + 0.24 * hash01(id, k, 603) * (1.0 - d)
+                blobs.push(Blob { x: d * std.f32.cos(a), y: d * std.f32.sin(a), r })
+            }
+            let off = id.to_f32() * 7.3
+            let v = ((y % cell).to_f32() + 0.5) / cell.to_f32() * 2.0 - 1.0
+            for lx in 0..cell {
+                let u = (lx.to_f32() + 0.5) / cell.to_f32() * 2.0 - 1.0
+                let alpha: f32 = 0.0
+                let rr = std.f32.sqrt(u * u + v * v)
+                if rr < 0.96 {
+                    let wu = u + fbm3(u * 2.6, v * 2.6, off, 5, 611) * 0.34
+                    let wv = v + fbm3(u * 2.6, v * 2.6, off + 3.1, 5, 612) * 0.34
+                    let dens: f32 = 0.0
+                    for b in blobs {
+                        let ex = wu - b.x
+                        let ey = wv - b.y
+                        let q = 1.0 - (ex * ex + ey * ey) / (b.r * b.r)
+                        if q > 0.0 { dens += q * std.f32.sqrt(q) * 0.6 }
+                    }
+                    let wisps = fbm3(wu * 4.5, wv * 4.5, off, 6, 613)
+                    dens += wisps * 0.85 * smooth(0.0, 0.5, dens)
+                    alpha = (1.0 - std.f32.exp(-1.7 * std.f32.max(dens - 0.06, 0.0)))
+                        * (1.0 - smooth(0.66, 0.95, rr))
+                }
+                row[(gx * cell + lx) * 4 + 3] = byte(alpha)
+            }
+        }
+    })
+    px
+}
+
+priv fn png(name: str, w: u64, h: u64, move pixels: Vec<u8>) -> Asset fails { image.Error } {
+    let bytes = image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels })?
+    Asset { name: name.clone(), bytes }
+}
+
+pub fn bake_texture(id: u64) -> Asset needs { std.tasks.Tasks } fails { image.Error } {
+    if id < 3 {
+        let name = if id == 0 { "nebula_a.png" } else if id == 1 { "nebula_b.png" } else { "nebula_c.png" }
+        png(name, 2048, 1024, nebula_pixels(palette(id), 2048, 1024))?
+    } else if id == 3 {
+        png("noise.png", 512, 512, noise_pixels(512))?
+    } else if id == 4 {
+        png("hull.png", 1024, 1024, hull_pixels(1024))?
+    } else {
+        png("smoke.png", 1024, 1024, smoke_pixels(4, 256))?
+    }
+}

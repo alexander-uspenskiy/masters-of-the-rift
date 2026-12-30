@@ -1,0 +1,101 @@
+/// The C ABI the browser calls. Text in, text out; a game lives behind an opaque handle.
+namespace rift
+
+priv struct World {
+    game: Game
+    rules: Rules
+}
+
+@derive(std.Json)
+priv struct Reply { ok: bool, text: str }
+
+@derive(std.Json)
+priv struct Draft {
+    /// Ask for an automatic design by role, or price `design` when absent.
+    role: Option<Role> = .None
+    hull: u64 = 1
+    design: Option<Design> = .None
+}
+
+@derive(std.Json)
+priv struct Drafted { design: Design, fault: str }
+
+/// Copy text out. Returns its length; nothing is written when the buffer is too small.
+priv fn emit(s: str, mut out: [u8]) -> u32 {
+    let n = s.len()
+    if n <= out.len() {
+        for i in 0..n { out[i] = s.byte(i) }
+    }
+    n.to_u32()
+}
+
+priv fn reply(ok: bool, text: str) -> str { std.json.encode(Reply { ok, text: text.clone() }) }
+
+/// The rule tables, once, for labels and tooltips.
+@export("rift_rules") pub fn rift_rules(mut out: [u8]) -> u32 { emit(std.json.encode(Rules.new()), mut out) }
+
+/// Start a game from a `Setup`. 0 means the setup did not parse.
+@export("rift_new") pub fn rift_new(setup: [u8]) -> u64 {
+    let s: Option<Setup> = (try std.json.decode_bytes<Setup>(setup)).ok()
+    let .Some(x) = s else { return 0 }
+    let rules = Rules.new()
+    let game = new_game(rules, x)
+    std.hot.box_new(World { game: move game, rules: move rules })
+}
+
+@export("rift_load") pub fn rift_load(save: [u8]) -> u64 {
+    let s: Option<Game> = (try std.json.decode_bytes<Game>(save)).ok()
+    match move s {
+        .Some(game) => {
+            if game.version != 1 || game.empires.len() < 2 || game.stars.len() < 4 { return 0 }
+            std.hot.box_new(World { game: move game, rules: Rules.new() })
+        }
+        .None => 0
+    }
+}
+
+@export("rift_free") pub fn rift_free(h: u64) { std.hot.box_drop<World>(h) }
+
+@export("rift_save") pub fn rift_save(h: u64, mut out: [u8]) -> u32 {
+    let s = std.hot.with_box<World, str>(h) { w => std.json.encode(w.game) }
+    emit(s, mut out)
+}
+
+@export("rift_view") pub fn rift_view(h: u64, player: u32, mut out: [u8]) -> u32 {
+    let s = std.hot.with_box<World, str>(h) { w =>
+        if player.to_u64() >= w.game.empires.len() { "null" } else { std.json.encode(view(w.game, w.rules, player.to_u64())) }
+    }
+    emit(s, mut out)
+}
+
+@export("rift_cmd") pub fn rift_cmd(h: u64, player: u32, cmd: [u8], mut out: [u8]) -> u32 {
+    let c: Option<Cmd> = (try std.json.decode_bytes<Cmd>(cmd)).ok()
+    let .Some(x) = c else { return emit(reply(false, "Order not understood."), mut out) }
+    let s = std.hot.with_box_mut<World, str>(h) { w =>
+        match try apply(mut w.game, w.rules, player.to_u64(), x) {
+            .Ok(text) => reply(true, text)
+            .Err(e) => reply(false, e.why)
+        }
+    }
+    emit(s, mut out)
+}
+
+/// Price a design, or ask for an automatic one.
+@export("rift_draft") pub fn rift_draft(h: u64, player: u32, ask: [u8], mut out: [u8]) -> u32 {
+    let c: Option<Draft> = (try std.json.decode_bytes<Draft>(ask)).ok()
+    let .Some(x) = c else { return emit("null", mut out) }
+    let s = std.hot.with_box<World, str>(h) { w =>
+        let e = std.num.min(player.to_u64(), w.game.empires.len() - 1)
+        let d = if x.role is .Some(role) {
+            auto_design(w.game, w.rules, e, role, std.num.min(x.hull, 3), 0)
+        } else if x.design is .Some(d) {
+            d.clone()
+        } else {
+            auto_design(w.game, w.rules, e, .Warship, 1, 0)
+        }
+        let wild = d.hull > 3 || d.weapons.any({ s => s.w >= w.rules.weapons.len() })
+        let fault = design_fault(w.game, w.rules, e, d)
+        if wild { "null" } else { std.json.encode(Drafted { design: finish_design(w.game, w.rules, e, move d), fault }) }
+    }
+    emit(s, mut out)
+}

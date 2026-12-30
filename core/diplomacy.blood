@@ -1,0 +1,446 @@
+/// Treaties, bargaining, spies and the galactic council. AIs judge every offer by
+/// personality, mood and the balance of power, whoever makes it.
+namespace rift
+
+pub fn military(g: Game, e: u64) -> f64 {
+    let total = 0.0
+    for f in g.fleets {
+        if f.owner == e { total += fleet_value(g, e, f.ships) }
+    }
+    total
+}
+
+/// Fighting value of a group of ships. Linear in ship count.
+pub fn fleet_value(g: Game, e: u64, ships: Vec<u64>) -> f64 {
+    let v = 0.0
+    for k in 0..ships.len() {
+        if ships[k] > 0 {
+            let d = g.empires[e].designs[k]
+            v += ships[k].to_f64() * std.f64.sqrt(d.power * d.hp * (1.0 + d.shield.to_f64() * 0.2) * (1.0 + std.num.max(d.attack + d.dodge, 0).to_f64() * 0.08))
+        }
+    }
+    v
+}
+
+/// How strong an empire looks to others: fleets plus the economy behind them.
+pub fn might(g: Game, e: u64) -> f64 { military(g, e) + g.empires[e].output * 0.6 + 5.0 }
+
+pub fn shift_mood(mut g: Game, a: u64, b: u64, by: i64) {
+    let i = bond_ix(g, a, b)
+    g.bonds[i].mood = std.num.clamp(g.bonds[i].mood + by, -100, 100)
+}
+
+pub fn name_of(g: Game, e: u64) -> str {
+    if e == NOBODY { "Unknown" } else { g.empires[e].name.clone() }
+}
+
+pub fn declare_war(mut g: Game, by: u64, on: u64) {
+    let i = bond_ix(g, by, on)
+    if g.bonds[i].treaty == .War { return }
+    let broke = g.bonds[i].treaty == .Pact || g.bonds[i].treaty == .Alliance
+    g.bonds[i].treaty = .War
+    g.bonds[i].trade = 0.0
+    g.bonds[i].since = g.turn
+    g.bonds[i].hush = g.turn + 8
+    shift_mood(mut g, by, on, -40)
+    let a = name_of(g, by)
+    let b = name_of(g, on)
+    // Oath-breakers are noticed by everyone, and by the honourable most of all.
+    for e in 0..g.empires.len() {
+        if e == by || e == on || !g.empires[e].alive || treaty(g, e, by) == .Unmet { continue }
+        let sting: i64 = if broke { 15 } else { 5 }
+        if g.empires[e].persona == .Honorable { sting *= 2 }
+        shift_mood(mut g, e, by, -sting)
+        if treaty(g, e, on) == .Alliance && !g.empires[e].human && treaty(g, e, by) != .Alliance { declare_war(mut g, e, by) }
+    }
+    tell_all(mut g, "war", "$a declares war on $b", "All treaties and trade between them are void.", "invasion", NOWHERE, by)
+}
+
+/// Would this AI say yes? Returns the decision and what it says.
+pub fn weigh(mut g: Game, r: Rules, me: u64, from: u64, offer: Offer) -> (bool, str) {
+    let i = bond_ix(g, me, from)
+    let mood = g.bonds[i].mood
+    let now = g.bonds[i].treaty
+    if g.bonds[i].hush > g.turn && !(offer is .Gift(_)) && !(offer is .War) && !(offer is .Cancel) {
+        return (false, "We have said all we wish to say for now.")
+    }
+    let ratio = might(g, from) / might(g, me)
+    let bias: i64 = match g.empires[me].persona {
+        .Honorable => 5
+        .Ruthless => -10
+        .Xenophobic => -25
+        .Pacifist => 20
+        .Aggressive => -12
+        .Erratic => roll(mut g, 41).to_i64() - 20
+    }
+    if g.empires[me].goal == .Diplomat { bias += 12 }
+    if g.empires[from].human { bias += 6 - g.level.to_i64() * 4 }
+    match offer {
+        .Peace => {
+            if now != .War { return (false, "We are not at war.") }
+            // The longer and worse a war goes, the more attractive the exit.
+            let tired = std.num.min((g.turn - g.bonds[i].since).to_i64(), 40)
+            let want = tired + bias + ((ratio - 1.0) * 40.0).to_i64() + mood / 4
+            if want > 15 { (true, "Enough have died. Let there be peace.") } else { (false, "You ask for mercy we do not feel.") }
+        }
+        .Trade => {
+            if now == .War || now == .Unmet { return (false, "We do not trade with enemies.") }
+            if mood + bias > -5 { (true, "Commerce suits us both. The routes are open.") } else { (false, "Your goods smell of deceit.") }
+        }
+        .Pact => {
+            if now != .Peace { return (false, "That makes no sense between us.") }
+            if mood + bias + ((ratio - 1.0) * 15.0).to_i64() > 15 { (true, "Our borders are safe from each other.") } else { (false, "We prefer to keep our options open.") }
+        }
+        .Alliance => {
+            if now != .Pact && now != .Peace { return (false, "Impossible.") }
+            let shared = false
+            for e in 0..g.empires.len() {
+                if e != me && e != from && g.empires[e].alive && at_war(g, e, from) && at_war(g, e, me) { shared = true }
+            }
+            let want = mood + bias + (if shared { 25 } else { 0 })
+            if want > 55 { (true, "Then our fleets are one.") } else { (false, "You are a neighbour, not yet a brother.") }
+        }
+        .Swap { want, give } => {
+            if now == .War || now == .Unmet { return (false, "We share nothing with enemies.") }
+            let has = want < r.techs.len() && give < r.techs.len() && g.empires[me].known[want] && g.empires[from].known[give] && !g.empires[me].known[give] && !g.empires[from].known[want]
+            if !has { return (false, "That exchange is not possible.") }
+            let gain = tech_worth(g, r, me, give) * (1.0 + (mood + bias).to_f64() / 120.0)
+            if gain >= tech_worth(g, r, me, want) { (true, "Knowledge for knowledge. Agreed.") } else { (false, "You offer pebbles for a crown.") }
+        }
+        .Gift(credits) => {
+            let warmth = std.num.min((credits.to_f64() / std.num.max(g.empires[me].output, 10.0) * 25.0).to_i64(), 25)
+            shift_mood(mut g, me, from, warmth)
+            (true, "A generous hand. It will be remembered.")
+        }
+        .Tribute(credits) => {
+            let fear = ratio - (if g.empires[me].persona == .Pacifist { 1.6 } else { 2.4 }) - credits.to_f64() / 600.0
+            if fear > 0.0 && g.empires[me].bank >= credits.to_f64() {
+                shift_mood(mut g, me, from, -20)
+                (true, "Take it, and choke on it.")
+            } else {
+                shift_mood(mut g, me, from, -15)
+                (false, "Come and collect it yourself.")
+            }
+        }
+        .War => (true, "So be it. We will burn your worlds.")
+        .Cancel => (true, "The agreement is void. We will not forget this.")
+    }
+}
+
+/// Value of a tech to an empire: its price, doubled if it beats what it has.
+pub fn tech_worth(g: Game, r: Rules, e: u64, t: u64) -> f64 {
+    let base = tech_cost(r.techs[t].level)
+    if r.techs[t].val > g.empires[e].lv[r.techs[t].eff.ix()] { base } else { base * 0.35 }
+}
+
+/// Carry out an agreed offer.
+pub fn enact(mut g: Game, r: Rules, from: u64, to: u64, offer: Offer) {
+    let i = bond_ix(g, from, to)
+    let a = name_of(g, from)
+    let b = name_of(g, to)
+    match offer {
+        .Peace => {
+            g.bonds[i].treaty = .Peace
+            g.bonds[i].since = g.turn
+            g.bonds[i].hush = g.turn + 5
+            g.bonds[i].mood = std.num.max(g.bonds[i].mood, -20)
+            tell_all(mut g, "peace", "$a and $b make peace", "The guns fall silent.", "council", NOWHERE, from)
+        }
+        .Pact => {
+            g.bonds[i].treaty = .Pact
+            shift_mood(mut g, from, to, 8)
+            tell_all(mut g, "peace", "$a and $b sign a pact", "Neither will attack the other.", "council", NOWHERE, from)
+        }
+        .Alliance => {
+            g.bonds[i].treaty = .Alliance
+            shift_mood(mut g, from, to, 15)
+            tell_all(mut g, "peace", "$a and $b are allies", "They share supply lines, wars and votes.", "council", NOWHERE, from)
+        }
+        .Trade => {
+            g.bonds[i].trade = std.num.min(g.empires[from].output, g.empires[to].output) * 0.15
+            g.bonds[i].trade_age = 0
+            shift_mood(mut g, from, to, 6)
+        }
+        .Swap { want, give } => {
+            learn(mut g, r, from, want)
+            learn(mut g, r, to, give)
+            shift_mood(mut g, from, to, 4)
+        }
+        .Gift(credits) => {
+            let n = std.num.min(credits.to_f64(), g.empires[from].bank)
+            g.empires[from].bank -= n
+            g.empires[to].bank += n
+        }
+        .Tribute(credits) => {
+            let n = std.num.min(credits.to_f64(), g.empires[to].bank)
+            g.empires[to].bank -= n
+            g.empires[from].bank += n
+        }
+        .War => declare_war(mut g, from, to)
+        .Cancel => {
+            if g.bonds[i].treaty == .Pact || g.bonds[i].treaty == .Alliance { g.bonds[i].treaty = .Peace }
+            g.bonds[i].trade = 0.0
+            shift_mood(mut g, from, to, -20)
+        }
+    }
+}
+
+/// Make an offer. AIs answer at once; people get a proposal to answer on their turn.
+pub fn propose(mut g: Game, r: Rules, from: u64, to: u64, offer: Offer) -> (bool, str) {
+    let blunt = offer is .War || offer is .Cancel
+    if g.empires[to].human && !blunt {
+        for p in g.proposals {
+            if p.from == from && p.to == to { return (false, "waiting") }
+        }
+        let who = name_of(g, from)
+        let text = match offer {
+            .Peace => "$who offers peace."
+            .Pact => "$who proposes a non-aggression pact."
+            .Alliance => "$who proposes a full alliance."
+            .Trade => "$who wants to open trade routes."
+            .Swap { want, give } => "$who offers ${r.techs[give].name} in exchange for ${r.techs[want].name}."
+            .Gift(n) => "$who sends a gift of $n credits."
+            .Tribute(n) => "$who demands $n credits, or else."
+            _ => ""
+        }
+        let id = fresh_id(mut g)
+        g.proposals.push(Proposal { id, from, to, offer, text: move text, turn: g.turn })
+        return (true, "sent")
+    }
+    let (yes, words) = weigh(mut g, r, to, from, offer)
+    if yes {
+        enact(mut g, r, from, to, offer)
+    } else {
+        let i = bond_ix(g, from, to)
+        // Pestering costs patience, but a single refusal does not.
+        g.bonds[i].hush = std.num.max(g.bonds[i].hush, g.turn + 2)
+    }
+    (yes, words)
+}
+
+pub fn answer(mut g: Game, r: Rules, e: u64, id: u64, yes: bool) {
+    for i in 0..g.proposals.len() {
+        if g.proposals[i].id == id && g.proposals[i].to == e {
+            let from = g.proposals[i].from
+            let offer = g.proposals[i].offer
+            if yes {
+                enact(mut g, r, from, e, offer)
+            } else {
+                shift_mood(mut g, from, e, if offer is .Tribute(_) { -20 } else { -4 })
+                let b = bond_ix(g, from, e)
+                g.bonds[b].hush = g.turn + 10
+                if offer is .Tribute(_) && !g.empires[from].human && might(g, from) > might(g, e) * 1.2 { declare_war(mut g, from, e) }
+            }
+            break
+        }
+    }
+    g.proposals.retain { p => p.id != id }
+}
+
+// ---- contact, drift, spies -------------------------------------------------
+
+/// Empires meet when a colony comes within four parsecs of the other's range, or fleets share a star.
+pub fn contacts(mut g: Game) {
+    for i in 0..g.bonds.len() {
+        if g.bonds[i].treaty != .Unmet { continue }
+        let a = g.bonds[i].a
+        let b = g.bonds[i].b
+        let met = false
+        for s in colonies(g, a) {
+            for t in colonies(g, b) {
+                if star_dist(g, s, t) < std.num.max(fuel(g, a), fuel(g, b)) + 1.0 { met = true }
+            }
+        }
+        for f in g.fleets {
+            if (f.owner == a || f.owner == b) && f.at != NOWHERE {
+                let other = if f.owner == a { b } else { a }
+                if g.stars[f.at].owner == other { met = true }
+            }
+        }
+        if met {
+            g.bonds[i].treaty = .Peace
+            g.bonds[i].since = g.turn
+            let x = name_of(g, a)
+            let y = name_of(g, b)
+            tell(mut g, a, "contact", "First contact: $y", "Another people looks back at us from the dark.", "contact", NOWHERE, b)
+            tell(mut g, b, "contact", "First contact: $x", "Another people looks back at us from the dark.", "contact", NOWHERE, a)
+        }
+    }
+}
+
+/// Moods settle toward a resting point set by race, personality, treaties and rivalry.
+pub fn drift(mut g: Game, r: Rules) {
+    for i in 0..g.bonds.len() {
+        let a = g.bonds[i].a
+        let b = g.bonds[i].b
+        if g.bonds[i].treaty == .Unmet || !g.empires[a].alive || !g.empires[b].alive { continue }
+        if g.bonds[i].trade > 0.0 { g.bonds[i].trade_age += 1 }
+        let rest = (r.races[g.empires[a].race].charm + r.races[g.empires[b].race].charm) / 2
+        for e in [a, b] {
+            if g.empires[e].human { continue }
+            rest += match g.empires[e].persona {
+                .Honorable => 4
+                .Ruthless => -8
+                .Xenophobic => -18
+                .Pacifist => 15
+                .Aggressive => -12
+                .Erratic => 0
+            }
+        }
+        rest += match g.bonds[i].treaty {
+            .War => -45
+            .Pact => 15
+            .Alliance => 35
+            _ => 0
+        }
+        if g.bonds[i].trade > 0.0 { rest += 12 }
+        // Everyone fears a runaway leader.
+        let hi = std.num.max(might(g, a), might(g, b))
+        let lo = std.num.min(might(g, a), might(g, b))
+        if hi > lo * 1.8 && hi > 120.0 { rest -= 12 }
+        let step: i64 = if g.bonds[i].mood < rest { 1 } else if g.bonds[i].mood > rest { -1 } else { 0 }
+        if (g.turn + i) % 2 == 0 { g.bonds[i].mood += step }
+    }
+}
+
+pub fn run_spies(mut g: Game, r: Rules, e: u64) {
+    for t in 0..g.empires.len() {
+        let pct = g.empires[e].spies[t]
+        if t == e || pct == 0 || !g.empires[t].alive || treaty(g, e, t) == .Unmet || g.empires[e].mission[t] == 0 { continue }
+        let spend = g.empires[e].output * pct.to_f64() / 100.0 * r.races[g.empires[e].race].spy
+        let wall = g.empires[t].output * g.empires[t].security.to_f64() / 100.0 * 2.0 + g.empires[t].output * 0.06 + 4.0
+        let skill = 1.0 + (field_level(g, r, e, 0).to_f64() - field_level(g, r, t, 0).to_f64()) * 0.08
+        let odds = std.num.clamp(spend / (spend + wall) * 0.22 * skill, 0.0, 0.3)
+        let luck = chance(mut g)
+        let who = name_of(g, t)
+        let me = name_of(g, e)
+        if luck < odds {
+            if g.empires[e].mission[t] == 1 {
+                let list: Vec<u64> = []
+                for k in 0..r.techs.len() {
+                    if g.empires[t].known[k] && !g.empires[e].known[k] { list.push(k) }
+                }
+                if list.len() > 0 {
+                    let k = list[roll(mut g, list.len())]
+                    learn(mut g, r, e, k)
+                    let what = r.techs[k].name.clone()
+                    tell(mut g, e, "spy", "Stolen: $what", "Our agents lifted it from $who.", "derelict", NOWHERE, t)
+                    tell(mut g, t, "spy", "Data theft", "Somebody copied our work on $what.", "", NOWHERE, NOBODY)
+                }
+            } else {
+                let list = colonies(g, t)
+                if list.len() > 0 {
+                    let s = list[roll(mut g, list.len())]
+                    let lost = g.stars[s].fac * 0.15
+                    g.stars[s].fac -= lost
+                    g.stars[s].bases = std.num.max(g.stars[s].bases - 1.0, 0.0)
+                    let at = g.stars[s].name.clone()
+                    let n = lost.to_u64()
+                    tell(mut g, e, "spy", "Sabotage at $at", "$n factories of $who burned.", "boom", s, t)
+                    tell(mut g, t, "spy", "Sabotage at $at", "$n factories were destroyed by unknown agents.", "boom", s, NOBODY)
+                }
+            }
+        } else if luck > 0.96 {
+            shift_mood(mut g, e, t, -10)
+            tell(mut g, e, "spy", "Agents caught", "$who caught our spies.", "", NOWHERE, t)
+            tell(mut g, t, "spy", "Spies caught", "Agents of $me were caught in our cities.", "", NOWHERE, e)
+        }
+    }
+}
+
+// ---- council ---------------------------------------------------------------
+
+pub fn votes_of(g: Game, e: u64) -> u64 {
+    let p = 0.0
+    for s in g.stars {
+        if s.owner == e { p += s.pop }
+    }
+    if p <= 0.0 { 0 } else { (p / 25.0).to_u64() + 1 }
+}
+
+/// Call the council when half the habitable galaxy is settled.
+pub fn call_council(mut g: Game) {
+    if g.defied || g.turn < 100 || g.turn < g.next_council || g.council.is_some() { return }
+    let good: u64 = 0
+    let held: u64 = 0
+    for s in g.stars {
+        if s.size > 0.0 { good += 1 }
+        if s.owner != NOBODY { held += 1 }
+    }
+    let live: u64 = 0
+    for e in g.empires {
+        if e.alive { live += 1 }
+    }
+    if held * 2 < good || live < 2 { return }
+    g.next_council = g.turn + 25
+    let weight: Vec<u64> = []
+    for e in 0..g.empires.len() { weight.push(votes_of(g, e)) }
+    let a: u64 = 0
+    for e in 0..weight.len() {
+        if weight[e] > weight[a] { a = e }
+    }
+    let b = if a == 0 { 1u64 } else { 0u64 }
+    for e in 0..weight.len() {
+        if e != a && weight[e] > weight[b] { b = e }
+    }
+    let votes = Vec.filled(g.empires.len(), NOBODY)
+    let bar = majority(g)
+    let x = name_of(g, a)
+    let y = name_of(g, b)
+    g.council = .Some(Council { a, b, votes: move votes, weight: move weight })
+    tell_all(mut g, "council", "The Council convenes", "$x and $y stand for Emperor of the Rift. It takes $bar% of all votes. Cast yours before you end the turn.", "council", NOWHERE, a)
+}
+
+/// Percent of votes needed: two thirds at first, falling to a bare majority as patience runs out.
+pub fn majority(g: Game) -> u64 {
+    if g.turn < 150 { 67 } else { std.num.max(67 - (g.turn - 150) / 6, 51) }
+}
+
+/// Count the votes cast since the council was called.
+pub fn hold_council(mut g: Game) {
+    let .Some(c) = g.council.clone() else { return }
+    g.council = .None
+    let for_a: u64 = 0
+    let for_b: u64 = 0
+    let all: u64 = 0
+    for e in 0..g.empires.len() {
+        if !g.empires[e].alive { continue }
+        let w = c.weight[e]
+        all += w
+        let v = c.votes[e]
+        if !g.empires[e].human {
+            v = if e == c.a || e == c.b {
+                e
+            } else {
+                let like_a = leaning(g, e, c.a)
+                let like_b = leaning(g, e, c.b)
+                if like_a < 5 && like_b < 5 { NOBODY } else if like_a >= like_b { c.a } else { c.b }
+            }
+        }
+        if v == c.a { for_a += w }
+        if v == c.b { for_b += w }
+    }
+    let bar = majority(g)
+    let win = if for_a * 100 >= all * bar { c.a } else if for_b * 100 >= all * bar { c.b } else { NOBODY }
+    let x = name_of(g, c.a)
+    let y = name_of(g, c.b)
+    if win == NOBODY {
+        tell_all(mut g, "council", "No Emperor is chosen", "$x: $for_a votes. $y: $for_b votes. Of $all, neither has the $bar% needed.", "council", NOWHERE, NOBODY)
+        return
+    }
+    g.winner = win
+    g.victory = "council"
+    g.phase = .Over
+}
+
+priv fn leaning(g: Game, e: u64, who: u64) -> i64 {
+    let b = g.bonds[bond_ix(g, e, who)]
+    let bonus: i64 = match b.treaty {
+        .Alliance => 50
+        .Pact => 15
+        .War => -80
+        .Unmet => -30
+        .Peace => 0
+    }
+    b.mood + bonus
+}

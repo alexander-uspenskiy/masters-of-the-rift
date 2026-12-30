@@ -1,0 +1,313 @@
+/// Colonies: output, the five spending channels, growth, waste, research.
+namespace rift
+
+pub const SHIP: u64 = 0
+pub const DEF: u64 = 1
+pub const IND: u64 = 2
+pub const ECO: u64 = 3
+pub const RES: u64 = 4
+
+/// Economic multiplier for AI empires at the chosen difficulty.
+pub fn edge(g: Game, r: Rules, e: u64) -> f64 {
+    if g.empires[e].human { 1.0 } else { r.levels[g.level].ai }
+}
+
+pub fn max_pop(g: Game, e: u64, i: u64) -> f64 {
+    let _ = e
+    let s = g.stars[i]
+    let cap = s.size + s.terra - s.waste * 0.5
+    std.num.max(cap, 5.0)
+}
+
+pub fn max_fac(g: Game, e: u64, i: u64) -> f64 {
+    g.stars[i].pop * lv(g, e, .Robo).to_f64()
+}
+
+/// Output before empire-wide costs.
+pub fn gross(g: Game, r: Rules, i: u64) -> f64 {
+    let s = g.stars[i]
+    if s.owner == NOBODY { return 0.0 }
+    let e = s.owner
+    let race = r.races[g.empires[e].race]
+    let running = std.num.min(s.fac, max_fac(g, e, i))
+    let hands = s.pop * (0.5 + field_level(g, r, e, 3).to_f64() * 0.03)
+    (hands + running * race.industry) * edge(g, r, e)
+}
+
+/// Share of output left after fleet upkeep, spies, security and tax.
+pub fn keep(g: Game, e: u64) -> f64 {
+    let emp = g.empires[e]
+    let out = 1.0
+    if emp.output > 0.0 { out -= std.num.min(emp.upkeep / emp.output, 0.6) }
+    // Distance from the throne: every colony past the sixth costs everyone a little efficiency.
+    let held: u64 = 0
+    for s in g.stars {
+        if s.owner == e { held += 1 }
+    }
+    if held > 6 { out -= std.num.min((held - 6).to_f64() * 0.018, 0.4) }
+    let pct = emp.tax + emp.security
+    for s in emp.spies { pct += s }
+    std.num.max(out - pct.to_f64() / 100.0, 0.15)
+}
+
+pub fn net(g: Game, r: Rules, i: u64) -> f64 { gross(g, r, i) * keep(g, g.stars[i].owner) }
+
+/// Credits a colony must spend on ecology each turn to stay clean.
+pub fn clean_cost(g: Game, e: u64, i: u64) -> f64 {
+    let s = g.stars[i]
+    let running = std.num.min(s.fac, max_fac(g, e, i))
+    let made = running * (1.0 - lv(g, e, .Clean).to_f64() / 100.0)
+    (made + s.waste) * 0.5 / (lv(g, e, .EcoCost).to_f64() / 2.0)
+}
+
+pub fn fac_cost(g: Game, e: u64) -> f64 { 10.0 - lv(g, e, .FacCost).to_f64() }
+
+pub const BASE_COST: f64 = 55.0
+
+/// Recompute output, upkeep and trade for one empire.
+pub fn audit(mut g: Game, r: Rules, e: u64) {
+    let total = 0.0
+    for i in 0..g.stars.len() {
+        if g.stars[i].owner == e { total += gross(g, r, i) }
+    }
+    let up = 0.0
+    for f in g.fleets {
+        if f.owner == e {
+            for k in 0..f.ships.len() { up += f.ships[k].to_f64() * g.empires[e].designs[k].cost * 0.02 }
+        }
+    }
+    for s in g.stars {
+        if s.owner == e { up += s.bases * BASE_COST * 0.01 }
+    }
+    let trade = 0.0
+    for b in g.bonds {
+        if (b.a == e || b.b == e) && b.trade > 0.0 {
+            // Trade starts as an investment and turns a profit after about eight turns.
+            let ripe = std.num.min(b.trade_age.to_f64() / 25.0, 1.0) * 1.3 - 0.3
+            trade += b.trade * ripe * r.races[g.empires[e].race].trade
+        }
+    }
+    g.empires[e].output = total
+    g.empires[e].upkeep = up
+    g.empires[e].trade = trade
+}
+
+/// Colony policies the governor can follow; 0 leaves the sliders to the player.
+/// 1 balanced, 2 industry, 3 research, 4 fleet, 5 defence.
+pub fn govern(mut g: Game, r: Rules, e: u64) {
+    audit(mut g, r, e)
+    for i in 0..g.stars.len() {
+        if g.stars[i].owner == e && g.stars[i].focus != 0 {
+            let plan = plan_colony(g, r, e, i)
+            g.stars[i].alloc = move plan
+        }
+    }
+}
+
+priv fn plan_colony(g: Game, r: Rules, e: u64, i: u64) -> Vec<u64> {
+    let s = g.stars[i]
+    let have = std.num.max(net(g, r, i), 0.1)
+    let left: u64 = 100
+    let eco = std.num.min((clean_cost(g, e, i) / have * 100.0 + 0.999).to_u64(), 80)
+    // Terraform and help growth while there is room.
+    if eco < 80 && (s.terra + 0.5 < lv(g, e, .Terra).to_f64() || s.pop < max_pop(g, e, i) * 0.8) { eco += 10 }
+    left -= eco
+    let gap = max_fac(g, e, i) - s.fac
+    let robo = std.num.max(gap, s.size * lv(g, e, .Robo).to_f64() * 0.0)
+    let ind: u64 = if robo > 0.5 { std.num.min((robo * fac_cost(g, e) / (have * s.rich) * 100.0 + 0.999).to_u64(), 100) } else { 0 }
+    let cap: u64 = match s.focus {
+        2 => 95
+        1 => 70
+        3 => 45
+        4 => 40
+        _ => 40
+    }
+    ind = std.num.min(ind, left * cap / 100)
+    left -= ind
+    let ship: u64 = 0
+    let def: u64 = 0
+    match s.focus {
+        1 | 2 => { ship = left * 35 / 100 }
+        4 => { ship = left * 90 / 100 }
+        5 => { def = left * 85 / 100 }
+        _ => { ship = 0 }
+    }
+    if s.bases < 1.0 && s.pop > 25.0 && s.focus != 5 && g.turn > 25 { def = std.num.min(left - ship, 12) }
+    [ship, def, ind, eco, left - ship - def]
+}
+
+/// One turn of one colony. Returns research produced.
+pub fn run_colony(mut g: Game, r: Rules, i: u64) -> f64 {
+    let e = g.stars[i].owner
+    let have = net(g, r, i)
+    let race = g.empires[e].race
+    let ship = have * g.stars[i].alloc[SHIP].to_f64() / 100.0
+    let def = have * g.stars[i].alloc[DEF].to_f64() / 100.0
+    let ind = have * g.stars[i].alloc[IND].to_f64() / 100.0
+    let eco = have * g.stars[i].alloc[ECO].to_f64() / 100.0
+    let res = have * g.stars[i].alloc[RES].to_f64() / 100.0
+    let rich = g.stars[i].rich
+
+    // Industry: build factories up to what the people can run; the surplus goes to the treasury.
+    let room = std.num.max(max_fac(g, e, i) - g.stars[i].fac, 0.0)
+    let made = std.num.min(ind * rich / fac_cost(g, e), room)
+    g.stars[i].fac += made
+    let spare = std.num.max(ind - made * fac_cost(g, e) / rich, 0.0)
+    g.empires[e].bank += spare * 0.5
+
+    // Ecology: clean first, then terraform, then grow.
+    let running = std.num.min(g.stars[i].fac, max_fac(g, e, i))
+    let mess = running * (1.0 - lv(g, e, .Clean).to_f64() / 100.0) + g.stars[i].waste
+    let per = lv(g, e, .EcoCost).to_f64()
+    let scrub = std.num.min(mess, eco * per)
+    g.stars[i].waste = std.num.min(mess - scrub, g.stars[i].size)
+    let fresh = eco - scrub / per
+    let goal = lv(g, e, .Terra).to_f64()
+    if fresh > 0.0 && g.stars[i].terra < goal {
+        let step = std.num.min(fresh / 5.0, goal - g.stars[i].terra)
+        g.stars[i].terra += step
+        fresh -= step * 5.0
+    }
+    let top = max_pop(g, e, i)
+    let p = g.stars[i].pop
+    if p > top {
+        p -= (p - top) * 0.1
+    } else {
+        let speed = 0.07 * r.races[race].growth * (1.0 + lv(g, e, .Growth).to_f64() / 100.0)
+        p += p * speed * (1.0 - p / top)
+        if fresh > 0.0 { p += fresh / 12.0 }
+        p = std.num.min(p, top)
+    }
+    if g.stars[i].plague > 0 {
+        g.stars[i].plague -= 1
+        p *= 0.93
+    }
+    g.stars[i].pop = std.num.max(p, 1.0)
+
+    // Defence: planetary shield, then missile bases.
+    let guard = def * rich + g.stars[i].def_done
+    g.stars[i].def_done = 0.0
+    let want = lv(g, e, .PShield)
+    if want > g.stars[i].pshield {
+        let price = want.to_f64() * 35.0
+        if guard >= price {
+            guard -= price
+            g.stars[i].pshield = want
+        } else {
+            g.stars[i].def_done = guard
+            guard = 0.0
+        }
+    }
+    g.stars[i].bases += guard / BASE_COST
+
+    // Shipyard.
+    g.stars[i].done += ship * rich
+    launch(mut g, i)
+    res * g.stars[i].relic * r.races[race].research
+}
+
+/// Turn finished yard work into ships.
+pub fn launch(mut g: Game, i: u64) {
+    let e = g.stars[i].owner
+    let k = g.stars[i].build
+    if k >= g.empires[e].designs.len() { return }
+    let price = g.empires[e].designs[k].cost
+    let n = (g.stars[i].done / price).to_u64()
+    if n == 0 { return }
+    g.stars[i].done -= n.to_f64() * price
+    add_ships(mut g, e, i, k, n)
+    let name = g.empires[e].designs[k].name.clone()
+    let at = g.stars[i].name.clone()
+    tell(mut g, e, "ship", "$name ready", "$at launched $n × $name.", "", i, e)
+}
+
+/// Station new ships in the fleet already at a star, or start one.
+pub fn add_ships(mut g: Game, e: u64, star: u64, design: u64, n: u64) {
+    let spot: Option<u64> = .None
+    for i in 0..g.fleets.len() {
+        if g.fleets[i].owner == e && g.fleets[i].at == star && g.fleets[i].dest == NOWHERE {
+            spot = .Some(i)
+            break
+        }
+    }
+    if spot is .Some(i) {
+        while g.fleets[i].ships.len() <= design { g.fleets[i].ships.push(0) }
+        g.fleets[i].ships[design] += n
+        return
+    }
+    let ships = Vec.filled(design + 1, 0u64)
+    ships[design] = n
+    let id = fresh_id(mut g)
+    let x = g.stars[star].x
+    let y = g.stars[star].y
+    g.fleets.push(Fleet { id, owner: e, x, y, at: star, dest: NOWHERE, ships: move ships })
+}
+
+// ---- research --------------------------------------------------------------
+
+/// Techs an empire may start now: in its tree, unknown, at most one level past what it has mastered.
+pub fn options(g: Game, r: Rules, e: u64, field: u64) -> Vec<u64> {
+    let top: u64 = 0
+    for i in 0..r.techs.len() {
+        if g.empires[e].known[i] && r.techs[i].field == field { top = std.num.max(top, r.techs[i].level) }
+    }
+    // Some levels hold nothing for this race; look up to the next level that does.
+    let limit = std.num.max(top + 1, 2)
+    while limit < 10 {
+        let any = false
+        for i in 0..r.techs.len() {
+            let live = r.techs[i].field == field && g.empires[e].tree[i] && !g.empires[e].known[i]
+            if live && r.techs[i].level <= limit { any = true }
+        }
+        if any { break }
+        limit += 1
+    }
+    let out: Vec<u64> = []
+    for i in 0..r.techs.len() {
+        let live = r.techs[i].field == field && g.empires[e].tree[i] && !g.empires[e].known[i]
+        if live && r.techs[i].level <= limit { out.push(i) }
+    }
+    out
+}
+
+pub fn learn(mut g: Game, r: Rules, e: u64, tech: u64) {
+    if g.empires[e].known[tech] { return }
+    g.empires[e].known[tech] = true
+    let k = r.techs[tech].eff.ix()
+    let better = std.num.max(g.empires[e].lv[k], r.techs[tech].val)
+    g.empires[e].lv[k] = better
+    for f in 0..FIELDS {
+        if g.empires[e].aim[f] == tech { g.empires[e].aim[f] = NOWHERE }
+    }
+}
+
+/// Cost of a tech for this empire, with the race's talent in the field.
+pub fn price_of(g: Game, r: Rules, e: u64, tech: u64) -> f64 {
+    let x = r.techs[tech]
+    tech_cost(x.level) / r.races[g.empires[e].race].fields[x.field]
+}
+
+pub fn run_research(mut g: Game, r: Rules, e: u64, rp: f64) {
+    g.empires[e].rp = rp
+    let sum: u64 = 0
+    for f in g.empires[e].focus { sum += f }
+    if sum == 0 { return }
+    for f in 0..FIELDS {
+        if g.empires[e].aim[f] == NOWHERE {
+            let list = options(g, r, e, f)
+            if list.len() == 0 { continue }
+            let pick = pick_tech(mut g, r, e, list)
+            g.empires[e].aim[f] = pick
+        }
+        g.empires[e].points[f] += rp * g.empires[e].focus[f].to_f64() / sum.to_f64()
+        let aim = g.empires[e].aim[f]
+        let price = price_of(g, r, e, aim)
+        if g.empires[e].points[f] >= price {
+            g.empires[e].points[f] -= price
+            learn(mut g, r, e, aim)
+            let name = r.techs[aim].name.clone()
+            let what = r.techs[aim].text.clone()
+            tell(mut g, e, "tech", "$name", "$what", "discovery", NOWHERE, e)
+        }
+    }
+}

@@ -1,0 +1,265 @@
+/// What one player is allowed to know, as JSON. Everything the browser draws comes from here,
+/// so hidden information never leaves the core.
+namespace rift
+
+@derive(std.Json)
+pub struct StarView {
+    name: str
+    x: f64
+    y: f64
+    hue: u64
+    known: bool
+    throne: bool
+    reach: f64
+    biome: u64 = 10
+    size: f64 = 0.0
+    rich: f64 = 1.0
+    relic: f64 = 1.0
+    guard: u64 = 0
+    owner: u64 = 99
+    /// Current scanner coverage; otherwise `owner` is the last sighting.
+    live: bool = false
+    pop: f64 = 0.0
+    fac: f64 = 0.0
+    bases: f64 = 0.0
+    pshield: u64 = 0
+    can_settle: bool = false
+    mine: Option<Colony> = .None
+}
+
+@derive(std.Json)
+pub struct Colony {
+    waste: f64
+    terra: f64
+    max_pop: f64
+    max_fac: f64
+    gross: f64
+    net: f64
+    clean: f64
+    alloc: Vec<u64>
+    focus: u64
+    build: u64
+    done: f64
+    /// Ships per turn at the current spending.
+    rate: f64
+    plague: u64
+    research: f64
+}
+
+@derive(std.Json)
+pub struct FleetView {
+    id: u64
+    owner: u64
+    x: f64
+    y: f64
+    at: u64
+    dest: u64
+    /// Own fleets: per design. Others: per hull size.
+    ships: Vec<u64>
+    power: f64
+    eta: u64
+    warp: u64
+    armed: bool
+}
+
+@derive(Copy, std.Json)
+pub struct ConvoyView { id: u64, owner: u64, x: f64, y: f64, dest: u64, troops: f64, eta: u64 }
+
+@derive(std.Json)
+pub struct EmpireView {
+    race: u64
+    name: str
+    alive: bool
+    human: bool
+    met: bool
+    treaty: Treaty = Treaty.Unmet
+    mood: i64 = 0
+    trade: f64 = 0.0
+    hush: u64 = 0
+    persona: Option<Persona> = .None
+    goal: Option<Goal> = .None
+    colonies: u64 = 0
+    /// Strength relative to the viewer, 1.0 = equal.
+    might: f64 = 0.0
+    score: u64 = 0
+    history: Vec<u64> = []
+    /// Techs they know and we do not, and the reverse.
+    theirs: Vec<u64> = []
+    ours: Vec<u64> = []
+    spies: u64 = 0
+    mission: u64 = 1
+    at_war_with: Vec<u64> = []
+}
+
+@derive(std.Json)
+pub struct FieldView { points: f64, aim: u64, price: f64, share: u64, options: Vec<u64>, prices: Vec<f64> }
+
+@derive(std.Json)
+pub struct View {
+    turn: u64
+    me: u64
+    level: u64
+    phase: Phase
+    width: f64
+    height: f64
+    stars: Vec<StarView>
+    fleets: Vec<FleetView>
+    convoys: Vec<ConvoyView>
+    empires: Vec<EmpireView>
+    fields: Vec<FieldView>
+    known: Vec<bool>
+    lv: Vec<u64>
+    designs: Vec<Design>
+    counts: Vec<u64>
+    bank: f64
+    tax: u64
+    security: u64
+    output: f64
+    rp: f64
+    upkeep: f64
+    trade: f64
+    keep: f64
+    fuel: f64
+    news: Vec<News>
+    proposals: Vec<Proposal>
+    council: Option<Council>
+    majority: u64
+    next_council: u64
+    battle: Option<Battle>
+    winner: u64
+    victory: str
+    defied: bool
+}
+
+priv fn turns_to(d: f64, warp: u64) -> u64 { std.num.max(std.f64.ceil(d / pace(warp) - 0.0001).to_u64(), 1) }
+
+pub fn view(g: Game, r: Rules, e: u64) -> View {
+    let me = g.empires[e]
+    let over = g.phase == .Over
+    let stars: Vec<StarView> = []
+    for i in 0..g.stars.len() {
+        let s = g.stars[i]
+        let near = reach(g, e, i)
+        let v = StarView { name: s.name.clone(), x: s.x, y: s.y, hue: s.hue, known: me.explored[i] || over, throne: s.throne, reach: near }
+        let live = over || sees(g, e, s.x, s.y)
+        v.live = live
+        v.owner = if live { s.owner } else { me.seen[i] }
+        if v.known {
+            v.biome = s.biome
+            v.size = s.size
+            v.rich = s.rich
+            v.relic = s.relic
+            v.guard = s.guard
+            v.can_settle = can_settle(g, r, e, i)
+        }
+        if live && s.owner != NOBODY {
+            v.pop = s.pop
+            v.fac = s.fac
+            v.bases = s.bases
+            v.pshield = s.pshield
+            v.known = true
+            v.biome = s.biome
+            v.size = s.size
+        }
+        if s.owner == e {
+            let have = net(g, r, i)
+            let price = if s.build < me.designs.len() { me.designs[s.build].cost } else { 1.0 }
+            v.mine = .Some(Colony {
+                waste: s.waste, terra: s.terra, max_pop: max_pop(g, e, i), max_fac: max_fac(g, e, i),
+                gross: gross(g, r, i), net: have, clean: clean_cost(g, e, i), alloc: s.alloc.clone(), focus: s.focus,
+                build: s.build, done: s.done, rate: have * s.alloc[SHIP].to_f64() / 100.0 * s.rich / price,
+                plague: if s.plague > 90 { 0 } else { s.plague },
+                research: have * s.alloc[RES].to_f64() / 100.0 * s.relic * r.races[me.race].research,
+            })
+        }
+        stars.push(move v)
+    }
+    let fleets: Vec<FleetView> = []
+    for f in g.fleets {
+        let mine = f.owner == e
+        if !mine && !over && treaty(g, e, f.owner) != .Alliance && !sees(g, e, f.x, f.y) { continue }
+        let warp = fleet_warp(g, f)
+        let eta: u64 = if f.dest == NOWHERE { 0 } else { turns_to(dist(f.x, f.y, g.stars[f.dest].x, g.stars[f.dest].y), warp) }
+        let ships = if mine { f.ships.clone() } else { by_hull(g, f) }
+        let power = fleet_value(g, f.owner, f.ships)
+        fleets.push(FleetView { id: f.id, owner: f.owner, x: f.x, y: f.y, at: f.at, dest: f.dest, ships: move ships, power, eta, warp, armed: power > 0.0 })
+    }
+    let convoys: Vec<ConvoyView> = []
+    for c in g.convoys {
+        if c.owner == e || sees(g, e, c.x, c.y) {
+            let eta = turns_to(dist(c.x, c.y, g.stars[c.dest].x, g.stars[c.dest].y), c.warp)
+            convoys.push(ConvoyView { id: c.id, owner: c.owner, x: c.x, y: c.y, dest: c.dest, troops: c.troops, eta })
+        }
+    }
+    let empires: Vec<EmpireView> = []
+    for o in 0..g.empires.len() { empires.push(empire_view(g, e, o, over)) }
+    let fields: Vec<FieldView> = []
+    for f in 0..FIELDS {
+        let list = options(g, r, e, f)
+        let prices: Vec<f64> = []
+        for t in list { prices.push(price_of(g, r, e, t)) }
+        let aim = me.aim[f]
+        let price = if aim == NOWHERE { 0.0 } else { price_of(g, r, e, aim) }
+        fields.push(FieldView { points: me.points[f], aim, price, share: me.focus[f], options: move list, prices: move prices })
+    }
+    let counts: Vec<u64> = []
+    for k in 0..me.designs.len() { counts.push(ship_count(g, e, k)) }
+    let news: Vec<News> = []
+    for n in g.news {
+        if n.to == e { news.push(n.clone()) }
+    }
+    let proposals: Vec<Proposal> = []
+    for p in g.proposals {
+        if p.to == e { proposals.push(p.clone()) }
+    }
+    let battle: Option<Battle> = .None
+    if g.battle is .Some(b) {
+        if b.sides.contains(e) { battle = .Some(b.clone()) }
+    }
+    View {
+        turn: g.turn, me: e, level: g.level, phase: g.phase, width: g.width, height: g.height,
+        stars: move stars, fleets: move fleets, convoys: move convoys, empires: move empires, fields: move fields,
+        known: me.known.clone(), lv: me.lv.clone(), designs: me.designs.clone(), counts: move counts,
+        bank: me.bank, tax: me.tax, security: me.security, output: me.output, rp: me.rp, upkeep: me.upkeep, trade: me.trade,
+        keep: keep(g, e), fuel: fuel(g, e), news: move news, proposals: move proposals, council: g.council.clone(),
+        majority: majority(g), next_council: g.next_council, battle: move battle, winner: g.winner,
+        victory: g.victory.clone(), defied: g.defied,
+    }
+}
+
+priv fn by_hull(g: Game, f: Fleet) -> Vec<u64> {
+    let out = Vec.filled(4, 0u64)
+    for k in 0..f.ships.len() { out[g.empires[f.owner].designs[k].hull] += f.ships[k] }
+    out
+}
+
+priv fn empire_view(g: Game, e: u64, o: u64, over: bool) -> EmpireView {
+    let x = g.empires[o]
+    let t = treaty(g, e, o)
+    let met = o == e || t != .Unmet || over
+    let v = EmpireView { race: x.race, name: if met { x.name.clone() } else { "Unknown" }, alive: x.alive, human: x.human, met }
+    if !met { return v }
+    v.treaty = t
+    v.persona = .Some(x.persona)
+    v.goal = .Some(x.goal)
+    v.colonies = colonies(g, o).len()
+    v.might = might(g, o) / might(g, e)
+    v.score = x.score
+    v.history = x.history.clone()
+    if o != e {
+        let b = g.bonds[bond_ix(g, e, o)]
+        v.mood = b.mood
+        v.trade = b.trade
+        v.hush = b.hush
+        v.spies = g.empires[e].spies[o]
+        v.mission = g.empires[e].mission[o]
+        for k in 0..x.known.len() {
+            if x.known[k] && !g.empires[e].known[k] { v.theirs.push(k) }
+            if !x.known[k] && g.empires[e].known[k] { v.ours.push(k) }
+        }
+    }
+    for q in 0..g.empires.len() {
+        if q != o && g.empires[q].alive && treaty(g, o, q) == .War { v.at_war_with.push(q) }
+    }
+    v
+}

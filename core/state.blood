@@ -1,0 +1,330 @@
+/// Everything a game is. The whole struct encodes to JSON, so a save, a network snapshot and
+/// the live game are the same thing.
+namespace rift
+
+@derive(std.Json)
+pub struct Star {
+    name: str
+    x: f64
+    y: f64
+    /// Star class 0..5, blue to red.
+    hue: u64
+    biome: u64
+    size: f64
+    /// Multiplier on industry, ship and defence spending.
+    rich: f64
+    /// Multiplier on research.
+    relic: f64
+    throne: bool = false
+    /// 0 none, 1 Warden, 2 pirates, 3 leviathan.
+    guard: u64 = 0
+    guard_hp: f64 = 0.0
+    owner: u64 = 99
+    pop: f64 = 0.0
+    fac: f64 = 0.0
+    waste: f64 = 0.0
+    terra: f64 = 0.0
+    bases: f64 = 0.0
+    pshield: u64 = 0
+    /// Percent of output: ships, defence, industry, ecology, research.
+    alloc: Vec<u64> = []
+    focus: u64 = 1
+    build: u64 = 0
+    done: f64 = 0.0
+    def_done: f64 = 0.0
+    founded: u64 = 0
+    rally: u64 = 999
+    plague: u64 = 0
+}
+
+@derive(Copy, std.Json, Eq)
+pub struct WSlot { w: u64, n: u64 }
+
+@derive(Copy, Eq, std.Json)
+pub enum Special {
+    None
+    Colony
+    Tanks
+}
+
+@derive(std.Json)
+pub struct Design {
+    name: str
+    hull: u64
+    comp: u64 = 0
+    shield: u64 = 0
+    ecm: u64 = 0
+    armor: u64 = 0
+    warp: u64 = 1
+    man: u64 = 1
+    special: Special = Special.None
+    weapons: Vec<WSlot> = []
+    active: bool = true
+    // Fixed when the design is laid down.
+    cost: f64 = 0.0
+    used: f64 = 0.0
+    space: f64 = 0.0
+    hp: f64 = 0.0
+    attack: i64 = 0
+    dodge: i64 = 0
+    power: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct Fleet {
+    id: u64
+    owner: u64
+    x: f64
+    y: f64
+    at: u64
+    dest: u64
+    ships: Vec<u64>
+}
+
+/// Colonists in transit: reinforcement for a friendly world, invasion for a hostile one.
+@derive(Copy, std.Json)
+pub struct Convoy {
+    id: u64
+    owner: u64
+    x: f64
+    y: f64
+    dest: u64
+    troops: f64
+    warp: u64
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Treaty {
+    Unmet
+    War
+    Peace
+    Pact
+    Alliance
+}
+
+@derive(Copy, std.Json)
+pub struct Bond {
+    a: u64
+    b: u64
+    treaty: Treaty = Treaty.Unmet
+    mood: i64 = 0
+    trade: f64 = 0.0
+    trade_age: u64 = 0
+    since: u64 = 0
+    /// Turn before which the pair will not bargain again.
+    hush: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Empire {
+    race: u64
+    name: str
+    human: bool
+    alive: bool = true
+    persona: Persona
+    goal: Goal
+    bank: f64 = 0.0
+    tax: u64 = 0
+    /// Tech ids this race can ever research on its own.
+    tree: Vec<bool>
+    known: Vec<bool>
+    lv: Vec<u64>
+    /// Percent of research per field.
+    focus: Vec<u64>
+    points: Vec<f64>
+    /// Tech being researched per field; NOWHERE when undecided.
+    aim: Vec<u64>
+    designs: Vec<Design>
+    explored: Vec<bool>
+    seen: Vec<u64>
+    /// Percent of output spent on spies per rival, and what they do: 0 hide, 1 steal, 2 sabotage.
+    spies: Vec<u64>
+    mission: Vec<u64>
+    security: u64 = 0
+    output: f64 = 0.0
+    rp: f64 = 0.0
+    upkeep: f64 = 0.0
+    trade: f64 = 0.0
+    target: u64 = 999
+    redesign: u64 = 0
+    score: u64 = 0
+    history: Vec<u64> = []
+}
+
+/// Something the player should be told about. `art` names an illustration.
+@derive(std.Json)
+pub struct News {
+    turn: u64
+    to: u64
+    kind: str
+    title: str
+    text: str
+    art: str = ""
+    star: u64 = 999
+    who: u64 = 99
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Offer {
+    Peace
+    Pact
+    Alliance
+    Trade
+    Swap { want: u64, give: u64 }
+    Gift { credits: u64 }
+    Tribute { credits: u64 }
+    War
+    Cancel
+}
+
+@derive(std.Json)
+pub struct Proposal {
+    id: u64
+    from: u64
+    to: u64
+    offer: Offer
+    text: str
+    turn: u64
+}
+
+@derive(std.Json)
+pub struct Council {
+    a: u64
+    b: u64
+    /// One entry per empire: a candidate, or NOBODY to abstain.
+    votes: Vec<u64>
+    weight: Vec<u64>
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum Phase {
+    Orders
+    Battle
+    Over
+}
+
+@derive(std.Json)
+pub struct Game {
+    version: u64 = 1
+    seed: u64
+    /// Draws taken so far; the generator is a pure function of `(seed, draws)`.
+    draws: u64 = 0
+    turn: u64 = 1
+    level: u64
+    width: f64
+    height: f64
+    stars: Vec<Star>
+    empires: Vec<Empire>
+    fleets: Vec<Fleet>
+    convoys: Vec<Convoy> = []
+    bonds: Vec<Bond>
+    news: Vec<News> = []
+    proposals: Vec<Proposal> = []
+    council: Option<Council> = .None
+    next_council: u64 = 60
+    defied: bool = false
+    phase: Phase = Phase.Orders
+    queue: Vec<u64> = []
+    battle: Option<Battle> = .None
+    next_id: u64 = 1
+    winner: u64 = 99
+    victory: str = ""
+    submitted: Vec<bool> = []
+}
+
+/// The rule tables, built once and lent to everything that needs them. Never saved.
+@derive(std.Json)
+pub struct Rules {
+    techs: Vec<Tech>
+    weapons: Vec<Weapon>
+    hulls: Vec<Hull>
+    races: Vec<Race>
+    biomes: Vec<Biome>
+    levels: Vec<Level>
+}
+
+pub fn Rules.new() -> Rules {
+    Rules { techs: techs(), weapons: weapons(), hulls: hulls(), races: races(), biomes: biomes(), levels: levels() }
+}
+
+// ---- random numbers -------------------------------------------------------
+
+/// Uniform in `0..n`.
+pub fn roll(mut g: Game, n: u64) -> u64 {
+    g.draws += 1
+    let w = std.rand.splitmix_word(g.seed, g.draws)
+    if n == 0 { 0 } else { (w >> 11) % n }
+}
+
+/// Uniform in `[0, 1)`.
+pub fn chance(mut g: Game) -> f64 {
+    roll(mut g, 1_000_000).to_f64() / 1_000_000.0
+}
+
+// ---- small lookups --------------------------------------------------------
+
+pub fn dist(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    std.f64.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by))
+}
+
+pub fn star_dist(g: Game, a: u64, b: u64) -> f64 {
+    dist(g.stars[a].x, g.stars[a].y, g.stars[b].x, g.stars[b].y)
+}
+
+/// Index of the bond between two different empires.
+pub fn bond_ix(g: Game, a: u64, b: u64) -> u64 {
+    for i in 0..g.bonds.len() {
+        let hit = (g.bonds[i].a == a && g.bonds[i].b == b) || (g.bonds[i].a == b && g.bonds[i].b == a)
+        if hit { return i }
+    }
+    0
+}
+
+pub fn treaty(g: Game, a: u64, b: u64) -> Treaty {
+    if a == b { return .Alliance }
+    if a == NOBODY || b == NOBODY { return .War }
+    g.bonds[bond_ix(g, a, b)].treaty
+}
+
+pub fn at_war(g: Game, a: u64, b: u64) -> bool { treaty(g, a, b) == .War }
+
+pub fn lv(g: Game, e: u64, eff: Eff) -> u64 { g.empires[e].lv[eff.ix()] }
+
+pub fn colonies(g: Game, e: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..g.stars.len() {
+        if g.stars[i].owner == e { out.push(i) }
+    }
+    out
+}
+
+pub fn fresh_id(mut g: Game) -> u64 {
+    g.next_id += 1
+    g.next_id
+}
+
+/// Post news to one empire; AIs do not read, so theirs is dropped.
+pub fn tell(mut g: Game, to: u64, kind: str, title: str, text: str, art: str, star: u64, who: u64) {
+    if to == NOBODY || !g.empires[to].human { return }
+    g.news.push(News { turn: g.turn, to, kind: kind.clone(), title: title.clone(), text: text.clone(), art: art.clone(), star, who })
+}
+
+pub fn tell_all(mut g: Game, kind: str, title: str, text: str, art: str, star: u64, who: u64) {
+    for i in 0..g.empires.len() { tell(mut g, i, kind, title, text, art, star, who) }
+}
+
+/// Range in parsecs a ship can travel from the nearest friendly colony.
+pub fn fuel(g: Game, e: u64) -> f64 { lv(g, e, .Fuel).to_f64() }
+
+/// Distance from a star to an empire's nearest colony (allies count).
+pub fn reach(g: Game, e: u64, star: u64) -> f64 {
+    let best = 1.0e9
+    for i in 0..g.stars.len() {
+        let o = g.stars[i].owner
+        if o != NOBODY && treaty(g, e, o) == .Alliance {
+            let d = star_dist(g, i, star)
+            if d < best { best = d }
+        }
+    }
+    best
+}

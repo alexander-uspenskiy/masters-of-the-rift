@@ -1,0 +1,182 @@
+namespace bake
+
+/// Sample rate of every clip.
+pub const RATE: u32 = 24000
+pub const SR: f32 = 24000.0
+/// Linear peak for -3 dBFS.
+pub const PEAK: f32 = 0.708
+const TAU: f32 = 6.2831853
+
+pub struct Clip {
+    name: str
+    samples: Vec<f32>
+}
+
+/// Deterministic white noise in [-1, 1) (xorshift32).
+@derive(Copy)
+pub struct Rng {
+    s: u32
+}
+
+pub fn Rng.new(seed: u32) -> Rng { Rng { s: seed | 1 } }
+
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> f32 {
+    r.s ^= r.s << 13
+    r.s ^= r.s >> 17
+    r.s ^= r.s << 5
+    (r.s >> 8).to_f32() / 8_388_608.0 - 1.0
+}
+
+/// Uniform value in [a, b).
+pub fn Rng.range(mut r: Rng, a: f32, b: f32) -> f32 { a + (b - a) * (r.next() * 0.5 + 0.5) }
+
+/// State-variable filter (trapezoidal), stable at any cutoff below Nyquist.
+@derive(Copy)
+pub struct Svf {
+    ic1: f32 = 0.0
+    ic2: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct Bands {
+    low: f32
+    band: f32
+    high: f32
+}
+
+pub fn Svf.step(mut f: Svf, x: f32, cutoff: f32, q: f32) -> Bands {
+    let fc = std.f32.clamp(cutoff, 10.0, SR * 0.45)
+    let w = 3.14159265 * fc / SR
+    let g = std.f32.sin(w) / std.f32.cos(w)
+    let k = 1.0 / q
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let v3 = x - f.ic2
+    let v1 = a1 * f.ic1 + g * a1 * v3
+    let v2 = f.ic2 + g * v1
+    f.ic1 = 2.0 * v1 - f.ic1
+    f.ic2 = 2.0 * v2 - f.ic2
+    Bands { low: v2, band: v1 * k, high: x - k * v1 - v2 }
+}
+
+pub fn frames(seconds: f32) -> u64 { (seconds * SR).to_u64() }
+
+pub fn silence(seconds: f32) -> Vec<f32> { Vec.filled(frames(seconds), 0.0) }
+
+pub fn sine(phase: f32) -> f32 { std.f32.sin(TAU * phase) }
+
+/// Band-limited sawtooth approximated by its first `harmonics` partials.
+pub fn saw(phase: f32, harmonics: u32) -> f32 {
+    let sum: f32 = 0.0
+    for k in 1..=harmonics {
+        sum += sine(phase * k.to_f32()) / k.to_f32()
+    }
+    sum * 0.6
+}
+
+/// Exponential glide from `a` to `b` as `t` runs over [0, 1].
+pub fn glide(a: f32, b: f32, t: f32) -> f32 { a * std.f32.pow(b / a, sat(t)) }
+
+/// Attack-then-exponential-decay envelope.
+pub fn pluck(t: f32, attack: f32, decay: f32) -> f32 {
+    if t < 0.0 { 0.0 } else if t < attack { t / attack } else { std.f32.exp(-(t - attack) / decay) }
+}
+
+/// Trapezoid envelope: linear attack, hold, linear release ending at `len`.
+pub fn swell(t: f32, len: f32, attack: f32, release: f32) -> f32 {
+    if t < 0.0 || t >= len { return 0.0 }
+    sat(t / attack) * sat((len - t) / release)
+}
+
+/// Schroeder reverb: four damped combs into two all-passes, mixed with the dry signal.
+pub fn reverb(mut x: Vec<f32>, decay_s: f32, wet: f32) {
+    let delays: [u64; 4] = [713, 889, 1013, 1151]
+    let out: Vec<f32> = Vec.filled(x.len(), 0.0)
+    for c in 0..4 {
+        let d = delays[c]
+        let fb = std.f32.pow(0.001, d.to_f32() / (decay_s * SR))
+        let line: Vec<f32> = Vec.filled(d, 0.0)
+        let damp: f32 = 0.0
+        for i in 0..x.len() {
+            let y = line[i % d]
+            damp += (y - damp) * 0.55
+            line[i % d] = x[i] + damp * fb
+            out[i] += y * 0.25
+        }
+    }
+    let passes: [u64; 2] = [131, 43]
+    for p in 0..2 {
+        let d = passes[p]
+        let line: Vec<f32> = Vec.filled(d, 0.0)
+        for i in 0..out.len() {
+            let y = line[i % d]
+            let v = out[i] + y * 0.6
+            line[i % d] = v
+            out[i] = y - v * 0.6
+        }
+    }
+    for i in 0..x.len() {
+        x[i] += out[i] * wet
+    }
+}
+
+/// Reverb for a loop: run over two periods and keep the second, so the tail wraps.
+pub fn reverb_loop(mut x: Vec<f32>, decay_s: f32, wet: f32) {
+    let n = x.len()
+    let twice: Vec<f32> = Vec.with_capacity(n * 2)
+    for i in 0..n * 2 { twice.push(x[i % n]) }
+    reverb(mut twice, decay_s, wet)
+    for i in 0..n { x[i] = twice[n + i] }
+}
+
+pub fn peak(x: [f32]) -> f32 {
+    let p: f32 = 0.0
+    for v in x { p = std.f32.max(p, std.f32.abs(v)) }
+    p
+}
+
+/// Scale so the loudest sample sits at `target`.
+pub fn normalize(mut x: Vec<f32>, target: f32) {
+    let p = peak(x)
+    if p > 0.0 {
+        let k = target / p
+        for v in mut x { v *= k }
+    }
+}
+
+/// One-shot finish: remove DC, soft limit, drop the inaudible tail, declick and normalize.
+pub fn finish(move x: Vec<f32>, drive: f32) -> Vec<f32> {
+    let prev_in: f32 = 0.0
+    let prev_out: f32 = 0.0
+    for v in mut x {
+        let y = v - prev_in + 0.996 * prev_out
+        prev_in = v
+        prev_out = y
+        v = y
+    }
+    normalize(mut x, 1.0)
+    for v in mut x { v = std.f32.tanh(v * drive) }
+    let limit = peak(x) * 0.004
+    let end = x.len()
+    while end > 1 && std.f32.abs(x[end - 1]) < limit { end -= 1 }
+    x.truncate(end)
+    let n = x.len()
+    let fade_in = std.num.min(12u64, n)
+    let fade_out = std.num.min(frames(0.012), n)
+    for i in 0..fade_in { x[i] *= i.to_f32() / fade_in.to_f32() }
+    for i in 0..fade_out { x[n - 1 - i] *= i.to_f32() / fade_out.to_f32() }
+    normalize(mut x, PEAK)
+    x
+}
+
+/// A clip is shippable when it is finite, audible and below full scale.
+pub fn clip_ok(x: [f32]) -> bool {
+    let p: f32 = 0.0
+    let energy: f64 = 0.0
+    for v in x {
+        if !std.f32.is_finite(v) { return false }
+        p = std.f32.max(p, std.f32.abs(v))
+        energy += (v * v).to_f64()
+    }
+    p > 0.05 && p < 0.99 && energy / std.num.max(x.len(), 1u64).to_f64() > 0.00001
+}

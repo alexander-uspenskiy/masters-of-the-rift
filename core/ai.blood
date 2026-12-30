@@ -1,0 +1,564 @@
+/// Computer players. They act only through the same orders a person has; difficulty changes
+/// their economy and nerve, never the rules.
+namespace rift
+
+/// Weight of a tech for an empire's goal and situation. People get this ranking as the default pick.
+pub fn pick_tech(mut g: Game, r: Rules, e: u64, list: Vec<u64>) -> u64 {
+    let best = list[0]
+    let top = -1.0
+    let war = false
+    for b in 0..g.empires.len() {
+        if b != e && at_war(g, e, b) { war = true }
+    }
+    let goal = g.empires[e].goal
+    for t in list {
+        let x = r.techs[t]
+        let w: f64 = match x.eff {
+            .Robo => 3.4
+            .Terra => 2.6
+            .FacCost => 2.2
+            .Clean => 2.0
+            .EcoCost => 1.7
+            .Growth => 1.6
+            .Env => 2.2
+            .Fuel => if lv(g, e, .Fuel) < 6 { 2.8 } else { 1.0 }
+            .Warp => 1.8
+            .Weapon => 1.7
+            .Armor => 1.7
+            .Shield => 1.6
+            .Comp => 1.5
+            .PShield => 1.2
+            .Man => 1.0
+            .Repair => 0.9
+            .Ground => 0.9
+            .Ecm => 0.7
+            .Scan => 0.5
+        }
+        let fight = x.eff == .Weapon || x.eff == .Armor || x.eff == .Shield || x.eff == .Comp || x.eff == .Ground
+        if fight && (war || goal == .Militarist) { w *= 1.5 }
+        if goal == .Expansionist && (x.eff == .Env || x.eff == .Fuel || x.eff == .Terra) { w *= 1.5 }
+        if goal == .Industrialist && (x.eff == .Robo || x.eff == .FacCost || x.eff == .Clean) { w *= 1.4 }
+        if goal == .Ecologist && x.field == 3 { w *= 1.5 }
+        if x.val <= g.empires[e].lv[x.eff.ix()] { w *= 0.1 }
+        w = w / std.f64.sqrt(x.level.to_f64()) * (0.8 + chance(mut g) * 0.4)
+        if w > top {
+            top = w
+            best = t
+        }
+    }
+    best
+}
+
+pub fn can_settle(g: Game, r: Rules, e: u64, i: u64) -> bool {
+    let s = g.stars[i]
+    s.owner == NOBODY && s.size > 0.0 && s.guard == 0 && r.biomes[s.biome].hostile <= lv(g, e, .Env)
+}
+
+priv fn slot_with(g: Game, e: u64, special: Special) -> u64 {
+    for k in 0..g.empires[e].designs.len() {
+        if g.empires[e].designs[k].special == special && g.empires[e].designs[k].active { return k }
+    }
+    NOWHERE
+}
+
+priv fn bombs_on(r: Rules, d: Design) -> bool {
+    for w in d.weapons {
+        if r.weapons[w.w].kind == .Bomb { return true }
+    }
+    false
+}
+
+/// Best current design by punch and toughness per credit.
+priv fn best_slot(g: Game, r: Rules, e: u64, bomber: bool) -> u64 {
+    let best = NOWHERE
+    let top = 0.0
+    for k in 0..g.empires[e].designs.len() {
+        let d = g.empires[e].designs[k]
+        if !d.active || d.power <= 0.0 || bombs_on(r, d) != bomber { continue }
+        let v = std.f64.sqrt(d.power * d.hp) * (1.0 + (d.attack + d.dodge).to_f64() * 0.08 + d.shield.to_f64() * 0.15) / d.cost
+        if v > top {
+            top = v
+            best = k
+        }
+    }
+    best
+}
+
+pub fn ai_turn(mut g: Game, r: Rules, e: u64) {
+    audit(mut g, r, e)
+    let mine = colonies(g, e)
+    if mine.len() == 0 { return }
+    think_research(mut g, e)
+    think_designs(mut g, r, e, mine)
+    let wanted = think_expansion(mut g, r, e, mine)
+    think_scouts(mut g, r, e)
+    think_colonies(mut g, r, e, mine, wanted)
+    think_diplomacy(mut g, r, e)
+    think_war(mut g, r, e, mine)
+    govern(mut g, r, e)
+    // Spend a full treasury where it does the most good.
+    if g.empires[e].bank > 60.0 {
+        let best = mine[0]
+        for i in mine {
+            if gross(g, r, i) > gross(g, r, best) { best = i }
+        }
+        rush(mut g, best, (g.empires[e].bank * 0.7).to_u64())
+    }
+}
+
+/// Buy progress on whatever a yard is building at two credits per point.
+pub fn rush(mut g: Game, star: u64, credits: u64) {
+    let e = g.stars[star].owner
+    let n = std.num.min(credits.to_f64(), g.empires[e].bank)
+    g.empires[e].bank -= n
+    g.stars[star].done += n * 0.5
+}
+
+priv fn think_research(mut g: Game, e: u64) {
+    let war = false
+    for b in 0..g.empires.len() {
+        if b != e && at_war(g, e, b) { war = true }
+    }
+    // Computers, construction, shields, planets, engines, weapons.
+    let f: Vec<u64> = match g.empires[e].goal {
+        .Militarist => [16, 18, 16, 14, 14, 22]
+        .Technologist => [22, 18, 15, 18, 13, 14]
+        .Industrialist => [22, 24, 12, 20, 10, 12]
+        .Expansionist => [16, 16, 12, 24, 20, 12]
+        .Ecologist => [16, 18, 13, 28, 13, 12]
+        .Diplomat => [18, 18, 16, 18, 15, 15]
+    }
+    if war {
+        f[5] += 10
+        f[2] += 6
+        f[1] += 4
+    }
+    if g.turn < 40 {
+        f[3] += 12
+        f[4] += 8
+    }
+    g.empires[e].focus = move f
+}
+
+priv fn think_designs(mut g: Game, r: Rules, e: u64, mine: Vec<u64>) {
+    let mark = lv(g, e, .Comp) + lv(g, e, .Armor) * 2 + lv(g, e, .Shield) + field_level(g, r, e, 5) * 2 + lv(g, e, .Warp)
+    let peak = 0.0
+    for i in mine { peak = std.num.max(peak, net(g, r, i)) }
+    if mark < g.empires[e].redesign + 3 { return }
+    g.empires[e].redesign = mark
+    // Biggest hull the best yard can finish in about five turns.
+    let hull: u64 = if peak > 330.0 { 3 } else if peak > 62.0 { 2 } else { 1 }
+    let foe: u64 = 0
+    for b in 0..g.empires.len() {
+        if b != e && g.empires[b].alive && treaty(g, e, b) != .Unmet { foe = std.num.max(foe, lv(g, b, .Shield)) }
+    }
+    let small = roll(mut g, 3) == 0
+    let role: Role = if roll(mut g, 4) == 0 { .Missile } else { .Warship }
+    let ship = auto_design(g, r, e, role, if small && hull > 1 { hull - 1 } else { hull }, foe)
+    place_design(mut g, r, e, move ship, false)
+    let bomber = auto_design(g, r, e, .Bomber, std.num.min(hull, 2), foe)
+    place_design(mut g, r, e, move bomber, true)
+    let ark = slot_with(g, e, .Colony)
+    if ark != NOWHERE && ship_count(g, e, ark) == 0 && g.empires[e].designs[ark].warp < lv(g, e, .Warp) {
+        let d = auto_design(g, r, e, .Colony, 2, 0)
+        let _ = install_design(mut g, e, move d, ark)
+    }
+}
+
+/// Install over the least valuable warship slot, never over the newest partner design.
+priv fn place_design(mut g: Game, r: Rules, e: u64, move d: Design, bomber: bool) {
+    if g.empires[e].designs.len() < MAX_DESIGNS {
+        install_design(mut g, e, move d, MAX_DESIGNS)
+        return
+    }
+    let other = best_slot(g, r, e, !bomber)
+    let worst = NOWHERE
+    let low = 1.0e12
+    for k in 0..g.empires[e].designs.len() {
+        if k == other || g.empires[e].designs[k].special != .None { continue }
+        let v = ship_count(g, e, k).to_f64() * g.empires[e].designs[k].cost
+        // Same role is a natural replacement.
+        if bombs_on(r, g.empires[e].designs[k]) != bomber { v += 40.0 }
+        if v < low {
+            low = v
+            worst = k
+        }
+    }
+    if worst != NOWHERE { let _ = install_design(mut g, e, move d, worst) }
+}
+
+/// Send arks to the best free worlds. Returns how many more arks are worth building.
+priv fn think_expansion(mut g: Game, r: Rules, e: u64, mine: Vec<u64>) -> u64 {
+    let ark = slot_with(g, e, .Colony)
+    if ark == NOWHERE { return 0 }
+    let taken: Vec<u64> = []
+    for f in g.fleets {
+        if f.owner == e && ark < f.ships.len() && f.ships[ark] > 0 && f.dest != NOWHERE { taken.push(f.dest) }
+    }
+    // Settle where an ark already waits.
+    for i in 0..g.fleets.len() {
+        if i >= g.fleets.len() { break }
+        let here = g.fleets[i].at
+        if g.fleets[i].owner == e && here != NOWHERE && ark < g.fleets[i].ships.len() && g.fleets[i].ships[ark] > 0 && can_settle(g, r, e, here) {
+            settle_world(mut g, r, e, here)
+        }
+    }
+    let goals: Vec<u64> = []
+    for i in 0..g.stars.len() {
+        if can_settle(g, r, e, i) && !taken.contains(i) && reach(g, e, i) <= fuel(g, e) { goals.push(i) }
+    }
+    for i in 0..g.fleets.len() {
+        let idle = g.fleets[i].owner == e && g.fleets[i].at != NOWHERE && g.fleets[i].dest == NOWHERE && ark < g.fleets[i].ships.len() && g.fleets[i].ships[ark] > 0
+        if !idle { continue }
+        let best = NOWHERE
+        let top = 0.0
+        for t in goals {
+            if taken.contains(t) { continue }
+            let s = g.stars[t]
+            let v = s.size * s.rich * s.relic / (3.0 + star_dist(g, g.fleets[i].at, t))
+            if v > top {
+                top = v
+                best = t
+            }
+        }
+        if best != NOWHERE {
+            taken.push(best)
+            let ships = Vec.filled(ark + 1, 0u64)
+            ships[ark] = 1
+            split_move(mut g, i, ships, best)
+        }
+    }
+    let open: u64 = 0
+    for t in goals {
+        if !taken.contains(t) { open += 1 }
+    }
+    let ready: u64 = 0
+    for f in g.fleets {
+        if f.owner == e && ark < f.ships.len() && f.dest == NOWHERE { ready += f.ships[ark] }
+    }
+    let _ = mine
+    if open > ready { open - ready } else { 0 }
+}
+
+/// Send `ships` out of fleet `i` to a star, splitting when some stay behind.
+pub fn split_move(mut g: Game, i: u64, ships: Vec<u64>, dest: u64) {
+    let all = true
+    for k in 0..g.fleets[i].ships.len() {
+        let take = if k < ships.len() { std.num.min(ships[k], g.fleets[i].ships[k]) } else { 0 }
+        if take < g.fleets[i].ships[k] { all = false }
+    }
+    if all {
+        g.fleets[i].dest = dest
+        return
+    }
+    let part: Vec<u64> = []
+    for k in 0..g.fleets[i].ships.len() {
+        let take = if k < ships.len() { std.num.min(ships[k], g.fleets[i].ships[k]) } else { 0 }
+        g.fleets[i].ships[k] -= take
+        part.push(take)
+    }
+    if ship_total(part) == 0 { return }
+    let id = fresh_id(mut g)
+    let owner = g.fleets[i].owner
+    let at = g.fleets[i].at
+    let x = g.fleets[i].x
+    let y = g.fleets[i].y
+    g.fleets.push(Fleet { id, owner, x, y, at, dest, ships: move part })
+}
+
+priv fn think_scouts(mut g: Game, r: Rules, e: u64) {
+    let _ = r
+    let k = slot_with(g, e, .Tanks)
+    if k == NOWHERE { return }
+    let heading: Vec<u64> = []
+    for f in g.fleets {
+        if f.owner == e && f.dest != NOWHERE { heading.push(f.dest) }
+    }
+    let n = g.fleets.len()
+    for i in 0..n {
+        let idle = g.fleets[i].owner == e && g.fleets[i].at != NOWHERE && g.fleets[i].dest == NOWHERE && k < g.fleets[i].ships.len() && g.fleets[i].ships[k] > 0
+        if !idle { continue }
+        let best = NOWHERE
+        let near = 1.0e9
+        for s in 0..g.stars.len() {
+            if g.empires[e].explored[s] || heading.contains(s) || reach(g, e, s) > fuel(g, e) + 3.0 { continue }
+            let d = star_dist(g, g.fleets[i].at, s)
+            if d < near {
+                near = d
+                best = s
+            }
+        }
+        if best != NOWHERE {
+            heading.push(best)
+            let ships = Vec.filled(k + 1, 0u64)
+            ships[k] = 1
+            split_move(mut g, i, ships, best)
+        }
+    }
+}
+
+priv fn think_colonies(mut g: Game, r: Rules, e: u64, mine: Vec<u64>, arks: u64) {
+    let war = false
+    let threat = 0.0
+    for b in 0..g.empires.len() {
+        if b == e || !g.empires[b].alive || treaty(g, e, b) == .Unmet { continue }
+        if at_war(g, e, b) { war = true }
+        if treaty(g, e, b) != .Alliance { threat = std.num.max(threat, military(g, b)) }
+    }
+    let own = military(g, e)
+    let goal = g.empires[e].goal
+    // Share of colonies on a war footing.
+    let martial: f64 = if war { 0.5 } else if own < threat * 0.8 { 0.35 } else if goal == .Militarist { 0.3 } else { 0.12 }
+    if g.turn < 30 && !war { martial = 0.0 }
+    let ark = slot_with(g, e, .Colony)
+    let gun = best_slot(g, r, e, false)
+    let bomb = best_slot(g, r, e, true)
+    let ranked = mine.clone()
+    let worth: Vec<f64> = []
+    for i in 0..g.stars.len() { worth.push(if g.stars[i].owner == e { gross(g, r, i) } else { 0.0 }) }
+    ranked.sort_by { p, q => if worth[p] > worth[q] { .Less } else if worth[p] < worth[q] { .Greater } else { p.cmp(q) } }
+    let fleetn = (ranked.len().to_f64() * martial + 0.5).to_u64()
+    if fleetn == 0 && martial > 0.1 { fleetn = 1 }
+    let left = std.num.min(arks, 3)
+    let bombers = if bomb == NOWHERE { 0u64 } else { ship_count(g, e, bomb) }
+    let guns = if gun == NOWHERE { 0u64 } else { ship_count(g, e, gun) }
+    for n in 0..ranked.len() {
+        let i = ranked[n]
+        let young = g.stars[i].pop < g.stars[i].size * 0.35 || g.stars[i].fac < max_fac(g, e, i) * 0.45
+        if left > 0 && worth[i] > 25.0 && ark != NOWHERE {
+            left -= 1
+            g.stars[i].focus = 4
+            g.stars[i].build = ark
+            continue
+        }
+        if gun != NOWHERE {
+            let lack = bomb != NOWHERE && war && bombers * 3 < guns
+            g.stars[i].build = if lack { bomb } else { gun }
+        }
+        g.stars[i].focus = if young { 2 } else if n < fleetn { 4 } else if goal == .Industrialist && n % 3 == 0 { 2 } else { 3 }
+        if war && !young && g.stars[i].bases < 4.0 && n >= fleetn && n % 3 == 1 { g.stars[i].focus = 5 }
+    }
+}
+
+priv fn think_diplomacy(mut g: Game, r: Rules, e: u64) {
+    let wars: u64 = 0
+    for b in 0..g.empires.len() {
+        if b != e && g.empires[b].alive && at_war(g, e, b) { wars += 1 }
+    }
+    for b in 0..g.empires.len() {
+        if b == e || !g.empires[b].alive { continue }
+        let i = bond_ix(g, e, b)
+        let t = g.bonds[i].treaty
+        if t == .Unmet { continue }
+        let mood = g.bonds[i].mood
+        let ratio = might(g, e) / might(g, b)
+        // Spies follow dislike and envy.
+        let behind = field_level(g, r, b, 0) + field_level(g, r, b, 5) > field_level(g, r, e, 0) + field_level(g, r, e, 5)
+        g.empires[e].spies[b] = if t == .Alliance { 0 } else if t == .War { 3 } else if behind || mood < -20 { 2 } else { 0 }
+        g.empires[e].mission[b] = if t == .War && roll(mut g, 3) == 0 { 2 } else { 1 }
+        if (g.turn + e * 3 + b) % 5 != 0 || g.bonds[i].hush > g.turn { continue }
+        if t == .War {
+            let long = g.turn - g.bonds[i].since
+            if ratio < 0.7 || (long > 25 && ratio < 1.2) || (wars > 1 && ratio < 1.4) { propose(mut g, r, e, b, .Peace) }
+            continue
+        }
+        if consider_war(mut g, r, e, b, mood, ratio, wars) { continue }
+        if g.bonds[i].trade == 0.0 && mood > -10 {
+            propose(mut g, r, e, b, .Trade)
+            continue
+        }
+        if t == .Peace && mood > 20 {
+            propose(mut g, r, e, b, .Pact)
+            continue
+        }
+        if t == .Pact && mood > 60 {
+            propose(mut g, r, e, b, .Alliance)
+            continue
+        }
+        if roll(mut g, 3) == 0 { offer_swap(mut g, r, e, b) }
+    }
+}
+
+/// Decide on war. Returns true if it was declared.
+priv fn consider_war(mut g: Game, r: Rules, e: u64, b: u64, mood: i64, ratio: f64, wars: u64) -> bool {
+    let person = g.empires[b].human
+    let level = r.levels[g.level]
+    if g.turn < 30 || (person && g.turn < level.calm) || wars > 0 { return false }
+    if treaty(g, e, b) == .Alliance { return false }
+    let near = false
+    for s in colonies(g, b) {
+        if reach(g, e, s) <= fuel(g, e) { near = true }
+    }
+    if !near { return false }
+    let hunger = match g.empires[e].persona {
+        .Honorable => -0.15
+        .Ruthless => 0.25
+        .Xenophobic => 0.2
+        .Pacifist => -0.5
+        .Aggressive => 0.35
+        .Erratic => chance(mut g) * 0.8 - 0.4
+    }
+    if g.empires[e].goal == .Militarist { hunger += 0.15 }
+    if g.empires[e].goal == .Expansionist { hunger += 0.1 }
+    if treaty(g, e, b) == .Pact { hunger -= if g.empires[e].persona == .Honorable { 9.0 } else { 0.4 } }
+    let bold = if person { level.bold } else { 0.8 }
+    let urge = hunger - mood.to_f64() / 100.0 + (ratio - 1.0) * 0.8
+    // Declare when the odds are good enough for this leader's nerve.
+    if ratio * bold > 0.75 && urge > 0.45 && chance(mut g) < 0.35 {
+        declare_war(mut g, e, b)
+        return true
+    }
+    false
+}
+
+priv fn offer_swap(mut g: Game, r: Rules, e: u64, b: u64) {
+    let want = NOWHERE
+    let give = NOWHERE
+    let top = 0.0
+    for t in 0..r.techs.len() {
+        if g.empires[b].known[t] && !g.empires[e].known[t] {
+            let v = tech_worth(g, r, e, t)
+            if v > top {
+                top = v
+                want = t
+            }
+        }
+    }
+    if want == NOWHERE { return }
+    let near = 1.0e12
+    for t in 0..r.techs.len() {
+        if g.empires[e].known[t] && !g.empires[b].known[t] {
+            let gap = tech_worth(g, r, b, t) - tech_worth(g, r, b, want)
+            let far = if gap < 0.0 { -gap } else { gap }
+            if far < near {
+                near = far
+                give = t
+            }
+        }
+    }
+    if give != NOWHERE && near < top * 0.6 { let _ = propose(mut g, r, e, b, .Swap { want, give }) }
+}
+
+/// What a fleet must beat to take a star.
+pub fn guard_value(g: Game, r: Rules, i: u64) -> f64 {
+    let s = g.stars[i]
+    if s.guard > 0 { return if s.guard == 1 { 2600.0 } else if s.guard == 2 { 45.0 } else { 260.0 } }
+    if s.owner == NOBODY { return 0.0 }
+    let v = s.bases * 26.0 * (1.0 + field_level(g, r, s.owner, 5).to_f64() * 0.25) * (1.0 + s.pshield.to_f64() * 0.05)
+    for f in g.fleets {
+        if f.owner == s.owner && (f.at == i || f.dest == i) { v += fleet_value(g, f.owner, f.ships) }
+    }
+    v
+}
+
+priv fn think_war(mut g: Game, r: Rules, e: u64, mine: Vec<u64>) {
+    let ark = slot_with(g, e, .Colony)
+    let scout = slot_with(g, e, .Tanks)
+    let home = NOWHERE
+    // Answer the worst incoming threat first.
+    let alarm = NOWHERE
+    let danger = 0.0
+    for f in g.fleets {
+        if f.owner == e || !at_war(g, e, f.owner) { continue }
+        let goal = if f.dest != NOWHERE { f.dest } else { f.at }
+        if goal != NOWHERE && g.stars[goal].owner == e {
+            let v = fleet_value(g, f.owner, f.ships)
+            if v > danger {
+                danger = v
+                alarm = goal
+            }
+        }
+    }
+    let goal = NOWHERE
+    let top = 0.0
+    for i in 0..g.stars.len() {
+        let o = g.stars[i].owner
+        let foe = o != NOBODY && o != e && at_war(g, e, o)
+        let nest = g.stars[i].guard > 0
+        if !(foe || nest) || reach(g, e, i) > fuel(g, e) { continue }
+        let need = guard_value(g, r, i)
+        let v = (g.stars[i].size * g.stars[i].rich + g.stars[i].fac * 0.5 + 20.0) / (need + 40.0) / (2.0 + reach(g, e, i))
+        if nest { v *= if foe { 1.0 } else { 0.6 } }
+        // Keep pressing a chosen target so fleets do not dither.
+        if g.empires[e].target == i { v *= 1.6 }
+        if v > top {
+            top = v
+            goal = i
+        }
+    }
+    g.empires[e].target = goal
+    // Muster at the friendly world nearest the front.
+    let rally = mine[0]
+    let near = 1.0e9
+    let focus = if alarm != NOWHERE { alarm } else { goal }
+    if focus != NOWHERE {
+        for i in mine {
+            let d = star_dist(g, i, focus)
+            if d < near {
+                near = d
+                rally = i
+            }
+        }
+        home = rally
+    }
+    if home == NOWHERE { return }
+    let muster = 0.0
+    let idle: Vec<u64> = []
+    for i in 0..g.fleets.len() {
+        let f = g.fleets[i]
+        if f.owner != e || f.at == NOWHERE || f.dest != NOWHERE { continue }
+        let v = fleet_value(g, e, f.ships)
+        if v <= 0.0 { continue }
+        if f.at == rally { muster += v }
+        idle.push(i)
+    }
+    let need = if goal == NOWHERE { 1.0e9 } else { guard_value(g, r, goal) }
+    let bold = 1.5 - (match g.empires[e].persona {
+        .Aggressive | .Ruthless => 0.25
+        .Pacifist => -0.25
+        _ => 0.0
+    })
+    let strike_now = goal != NOWHERE && alarm == NOWHERE && muster > need * bold + 25.0
+    for i in idle {
+        let at = g.fleets[i].at
+        let own = g.stars[at].owner
+        // Stay over a besieged world until the troops arrive.
+        if own != NOBODY && own != e && at_war(g, e, own) && alarm == NOWHERE {
+            invade(mut g, e, at, mine)
+            continue
+        }
+        let ships = g.fleets[i].ships.clone()
+        for k in 0..ships.len() {
+            if k == ark || k == scout { ships[k] = 0 }
+        }
+        if at == rally {
+            if strike_now { split_move(mut g, i, ships, goal) }
+        } else {
+            split_move(mut g, i, ships, rally)
+        }
+    }
+}
+
+/// Land troops on a world whose defences are already down.
+priv fn invade(mut g: Game, e: u64, star: u64, mine: Vec<u64>) {
+    if g.stars[star].bases >= 1.0 { return }
+    let sent = 0.0
+    for c in g.convoys {
+        if c.owner == e && c.dest == star { sent += c.troops }
+    }
+    let foe = g.stars[star].owner
+    let want = g.stars[star].pop * 1.35 + 5.0
+    if lv(g, foe, .Ground) > lv(g, e, .Ground) { want *= 1.4 }
+    if sent >= want { return }
+    let from = mine.clone()
+    let far: Vec<f64> = []
+    for i in 0..g.stars.len() { far.push(star_dist(g, i, star)) }
+    from.sort_by { p, q => if far[p] < far[q] { .Less } else if far[p] > far[q] { .Greater } else { p.cmp(q) } }
+    for i in from {
+        if sent >= want || far[i] > 12.0 { break }
+        let spare = std.num.min(g.stars[i].pop * 0.45, want - sent)
+        if g.stars[i].pop < 18.0 || spare < 3.0 { continue }
+        send_troops(mut g, i, star, spare)
+        sent += spare
+    }
+}

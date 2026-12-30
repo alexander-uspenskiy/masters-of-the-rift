@@ -1,0 +1,299 @@
+/// Galaxy generation: seeded, spaced out, and fair to every homeworld.
+namespace rift
+
+@derive(std.Json)
+pub struct Setup {
+    seed: u64
+    level: u64 = 2
+    race: u64 = 0
+    /// How many empires, 2..4.
+    rivals: u64 = 3
+    stars: u64 = 36
+    /// Seats played by people; empty means only `race`.
+    humans: Vec<u64> = []
+    /// Every seat played by the computer (balance runs).
+    all_ai: bool = false
+}
+
+const NAMES: [str; 60] = [
+    "Acheron", "Altimar", "Bellwether", "Borealis", "Caldera", "Cinder", "Corvane", "Cygnet", "Dagon", "Deneir",
+    "Drift", "Echo", "Elysar", "Ember", "Farrow", "Fenris", "Galatine", "Gloam", "Halcyon", "Harrow",
+    "Hesper", "Icarion", "Ilmar", "Jotun", "Kaldur", "Kestrel", "Lachesis", "Lantern", "Maelis", "Marrow",
+    "Meridia", "Mistral", "Nadir", "Nemura", "Obol", "Orison", "Ossian", "Palisade", "Perdita", "Quill",
+    "Ravel", "Rhodane", "Sable", "Saros", "Selene", "Solace", "Tantalus", "Tephra", "Thessal", "Tithon",
+    "Umbra", "Ushan", "Vesper", "Vigil", "Wander", "Whisper", "Xanthe", "Yarrow", "Zephyr", "Zenith",
+]
+
+priv fn blank_star(name: str, x: f64, y: f64) -> Star {
+    Star { name: name.clone(), x, y, hue: 3, biome: 10, size: 0.0, rich: 1.0, relic: 1.0 }
+}
+
+priv fn clear_of(g: Game, x: f64, y: f64, gap: f64) -> bool {
+    for s in g.stars {
+        if dist(s.x, s.y, x, y) < gap { return false }
+    }
+    true
+}
+
+/// Homes sit near the corners, evenly far from the Throneworld in the middle.
+priv fn home_spot(g: Game, k: u64, n: u64) -> (f64, f64) {
+    let w = g.width
+    let h = g.height
+    if n == 2 {
+        return if k == 0 { (w * 0.15, h * 0.5) } else { (w * 0.85, h * 0.5) }
+    }
+    match k {
+        0 => (w * 0.15, h * 0.2)
+        1 => (w * 0.85, h * 0.8)
+        2 => (w * 0.85, h * 0.2)
+        _ => (w * 0.15, h * 0.8)
+    }
+}
+
+pub fn new_game(r: Rules, s: Setup) -> Game {
+    let n = std.num.clamp(s.rivals + 1, 2, 4)
+    let count = std.num.clamp(s.stars, 16, 60)
+    let scale = std.f64.sqrt(count.to_f64() / 36.0)
+    let g = Game {
+        seed: s.seed, level: std.num.clamp(s.level, 0, 4),
+        width: 30.0 * scale, height: 20.0 * scale,
+        stars: [], empires: [], fleets: [], bonds: [],
+    }
+    // The human's race takes a random corner; the rest fill in.
+    let seats: Vec<u64> = [s.race % 4]
+    let next = s.race + 1
+    while seats.len() < n {
+        if !seats.contains(next % 4) { seats.push(next % 4) }
+        next += 1
+    }
+    let turnaround = roll(mut g, n)
+    for e in 0..n {
+        let (hx, hy) = home_spot(g, (e + turnaround) % n, n)
+        let jx = chance(mut g) - 0.5
+        let jy = chance(mut g) - 0.5
+        let race = seats[e]
+        let home = blank_star(r.races[race].home, hx + jx * 2.0, hy + jy * 2.0)
+        home.biome = 0
+        home.size = 100.0
+        home.hue = 3
+        home.owner = e
+        home.pop = 45.0
+        home.fac = 30.0
+        home.founded = 1
+        g.stars.push(move home)
+        let human = !s.all_ai && (e == 0 || s.humans.contains(race))
+        g.empires.push(new_empire(mut g, r, race, human))
+    }
+    // The Throneworld in the centre, guarded by the Warden.
+    let throne = blank_star("Aeon", g.width * 0.5, g.height * 0.5)
+    throne.biome = 0
+    throne.size = 140.0
+    throne.rich = 2.0
+    throne.relic = 3.0
+    throne.hue = 1
+    throne.throne = true
+    throne.guard = 1
+    throne.guard_hp = 4200.0
+    g.stars.push(move throne)
+    // Two decent worlds within first-range reach of each home, so nobody is walled in.
+    for e in 0..n {
+        for k in 0u64..2 {
+            place_near(mut g, r, e, k)
+        }
+    }
+    let tries: u64 = 0
+    let gap: f64 = 2.6
+    while g.stars.len() < count && tries < 6000 {
+        tries += 1
+        if tries % 600 == 0 { gap *= 0.92 }
+        let x = 1.0 + chance(mut g) * (g.width - 2.0)
+        let y = 1.0 + chance(mut g) * (g.height - 2.0)
+        if clear_of(g, x, y, gap) {
+            let star = random_star(mut g, r, x, y, false)
+            g.stars.push(move star)
+        }
+    }
+    let total = g.stars.len()
+    // Monsters nest on good worlds away from the homes.
+    let nests: u64 = 0
+    let probe: u64 = 0
+    while nests < 3 && probe < 200 {
+        probe += 1
+        let i = roll(mut g, total)
+        if i > n * 3 && g.stars[i].owner == NOBODY && g.stars[i].guard == 0 && g.stars[i].size > 30.0 {
+            nests += 1
+            g.stars[i].guard = if nests == 1 { 3 } else { 2 }
+            g.stars[i].guard_hp = if nests == 1 { 700.0 } else { 90.0 }
+            g.stars[i].rich = std.num.max(g.stars[i].rich, 1.5)
+        }
+    }
+    for a in 0..n {
+        for b in (a + 1)..n {
+            let mood = (r.races[g.empires[a].race].charm + r.races[g.empires[b].race].charm) / 2
+            g.bonds.push(Bond { a, b, mood })
+        }
+        g.submitted.push(false)
+    }
+    for e in 0..n {
+        for i in 0..total {
+            g.empires[e].explored.push(i == e)
+            g.empires[e].seen.push(if i == e { e } else { NOBODY })
+        }
+        for _ in 0..n {
+            g.empires[e].spies.push(0)
+            g.empires[e].mission.push(1)
+        }
+        g.stars[e].alloc = [15, 0, 55, 15, 15]
+        g.stars[e].focus = 1
+        // First job for every yard: an ark.
+        g.stars[e].build = 2
+        found_designs(mut g, r, e)
+        let ships: Vec<u64> = [2, 1, 1]
+        let id = fresh_id(mut g)
+        let x = g.stars[e].x
+        let y = g.stars[e].y
+        g.fleets.push(Fleet { id, owner: e, x, y, at: e, dest: NOWHERE, ships: move ships })
+    }
+    for e in 0..n { govern(mut g, r, e) }
+    let home = g.stars[0].name.clone()
+    tell(mut g, 0, "start", "The Rift is open", "The Architects are gone. Their Throneworld, Aeon, waits at the heart of the galaxy behind a guardian no fleet has survived. $home looks to you.", "title", 0, 0)
+    g
+}
+
+priv fn place_near(mut g: Game, r: Rules, e: u64, k: u64) {
+    let hx = g.stars[e].x
+    let hy = g.stars[e].y
+    let tries: u64 = 0
+    while tries < 400 {
+        tries += 1
+        let x = hx + (chance(mut g) - 0.5) * 6.4
+        let y = hy + (chance(mut g) - 0.5) * 6.4
+        let d = dist(hx, hy, x, y)
+        let inside = x > 1.0 && y > 1.0 && x < g.width - 1.0 && y < g.height - 1.0
+        if inside && d > 1.8 && d < 3.0 + k.to_f64() * 0.8 && clear_of(g, x, y, 1.8) {
+            let star = random_star(mut g, r, x, y, true)
+            g.stars.push(move star)
+            return
+        }
+    }
+}
+
+priv fn random_star(mut g: Game, r: Rules, x: f64, y: f64, kind: bool) -> Star {
+    let i = roll(mut g, NAMES.len())
+    let name = NAMES[i].clone()
+    let k: u64 = 0
+    while taken(g, name) && k < NAMES.len() {
+        k += 1
+        name = NAMES[(i + k) % NAMES.len()].clone()
+    }
+    let s = blank_star(name, x, y)
+    s.hue = roll(mut g, 6)
+    let b = roll(mut g, 100)
+    s.biome = if kind {
+        1 + roll(mut g, 3)
+    } else if b < 7 {
+        0
+    } else if b < 42 {
+        1 + roll(mut g, 4)
+    } else if b < 92 {
+        5 + roll(mut g, 5)
+    } else {
+        10
+    }
+    let lo = r.biomes[s.biome].lo
+    let hi = r.biomes[s.biome].hi
+    s.size = (lo + roll(mut g, hi - lo + 1)).to_f64()
+    if kind { return s }
+    // Hostile worlds are likelier to be worth the trouble.
+    let luck = roll(mut g, 100) + r.biomes[s.biome].hostile * 4
+    if s.biome < 10 {
+        s.rich = if luck < 14 { 0.6 } else if luck > 103 { 3.0 } else if luck > 88 { 2.0 } else { 1.0 }
+        if roll(mut g, 100) < 9 { s.relic = 2.0 }
+    }
+    s
+}
+
+priv fn taken(g: Game, name: str) -> bool {
+    for s in g.stars {
+        if s.name == name { return true }
+    }
+    false
+}
+
+priv fn new_empire(mut g: Game, r: Rules, race: u64, human: bool) -> Empire {
+    let info = r.races[race]
+    // Each race can research only part of the tree. Every field keeps at least one tech per level.
+    let tree: Vec<bool> = []
+    for i in 0..r.techs.len() {
+        let mine = roll(mut g, 100) < info.tree
+        tree.push(mine)
+        // First pass only; gaps are filled below.
+        let _ = i
+    }
+    for f in 0..FIELDS {
+        for l in 1u64..10 {
+            let options: Vec<u64> = []
+            let have = false
+            for i in 0..r.techs.len() {
+                if r.techs[i].field == f && r.techs[i].level == l {
+                    options.push(i)
+                    if tree[i] { have = true }
+                }
+            }
+            if !have && options.len() > 0 {
+                let pick = options[roll(mut g, options.len())]
+                tree[pick] = true
+            }
+        }
+    }
+    // Nobody is stranded: basic range, engines, first landings and the first bomb are universal.
+    for i in 0..r.techs.len() {
+        let k = r.techs[i].eff
+        let basic = r.techs[i].level <= 2 && (k == .Fuel || k == .Warp || k == .Env || k == .Terra || k == .Weapon)
+        if basic { tree[i] = true }
+    }
+    let persona = info.persona
+    let goal = info.goal
+    // A third of the time a leader breaks type, so no two games read the same.
+    if roll(mut g, 3) == 0 { persona = pick_persona(roll(mut g, 6)) }
+    if roll(mut g, 3) == 0 { goal = pick_goal(roll(mut g, 6)) }
+    let level = Vec.filled(EFFS, 0u64)
+    level[Eff.Robo.ix()] = 2
+    level[Eff.FacCost.ix()] = 0
+    level[Eff.EcoCost.ix()] = 2
+    level[Eff.Fuel.ix()] = 4
+    level[Eff.Warp.ix()] = 1
+    level[Eff.Man.ix()] = 1
+    Empire {
+        race, name: info.name.clone(), human, persona, goal,
+        tree: move tree,
+        known: Vec.filled(r.techs.len(), false),
+        lv: move level,
+        focus: [17, 17, 16, 17, 17, 16],
+        points: Vec.filled(FIELDS, 0.0),
+        aim: Vec.filled(FIELDS, NOWHERE),
+        designs: [], explored: [], seen: [], spies: [], mission: [],
+    }
+}
+
+priv fn pick_persona(n: u64) -> Persona {
+    match n {
+        0 => .Honorable
+        1 => .Ruthless
+        2 => .Xenophobic
+        3 => .Pacifist
+        4 => .Aggressive
+        _ => .Erratic
+    }
+}
+
+priv fn pick_goal(n: u64) -> Goal {
+    match n {
+        0 => .Diplomat
+        1 => .Militarist
+        2 => .Industrialist
+        3 => .Technologist
+        4 => .Expansionist
+        _ => .Ecologist
+    }
+}

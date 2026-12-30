@@ -1,0 +1,706 @@
+/// The turn: orders in, one deterministic step out.
+namespace rift
+
+@derive(std.Json)
+pub enum Cmd {
+    Alloc { star: u64, alloc: Vec<u64> }
+    Focus { star: u64, focus: u64 }
+    Build { star: u64, design: u64 }
+    Rush { star: u64, credits: u64 }
+    Move { fleet: u64, ships: Vec<u64>, dest: u64 }
+    Settle { star: u64 }
+    Bombard { star: u64 }
+    Troops { from: u64, to: u64, n: u64 }
+    Aim { field: u64, tech: u64 }
+    Fields { focus: Vec<u64> }
+    Lay { slot: u64, design: Design }
+    Scrap { slot: u64 }
+    Spy { who: u64, pct: u64, mission: u64 }
+    Budget { tax: u64, security: u64 }
+    Deal { who: u64, offer: Offer }
+    Answer { id: u64, yes: bool }
+    Vote { who: u64 }
+    Defy { turn: u64 }
+    EndTurn { turn: u64 }
+    Round { orders: Vec<Order> }
+    AutoBattle { retreat: bool }
+}
+
+@derive(std.Json, std.Show)
+pub struct Refused { why: str }
+
+priv fn no(why: str) fails { Refused } { fail Refused { why: why.clone() } }
+
+priv fn own_star(g: Game, e: u64, i: u64) fails { Refused } {
+    if i >= g.stars.len() || g.stars[i].owner != e { no("That is not your colony.")? }
+}
+
+/// Apply one order from one empire. Returns a reply for the player, usually empty.
+pub fn apply(mut g: Game, r: Rules, e: u64, cmd: Cmd) -> str fails { Refused } {
+    if e >= g.empires.len() || !g.empires[e].alive { no("You have no empire.")? }
+    let fighting = cmd is .Round(_) || cmd is .AutoBattle(_)
+    if g.phase == .Over && !(cmd is .Defy(_)) { no("The game is over.")? }
+    if fighting != (g.phase == .Battle) && g.phase != .Over { no("Not now.")? }
+    match cmd {
+        .Alloc { star, alloc } => {
+            own_star(g, e, star)?
+            let sum: u64 = 0
+            for a in alloc {
+                if a > 100 { no("Spending must add up to 100%.")? }
+                sum += a
+            }
+            if alloc.len() != 5 || sum != 100 { no("Spending must add up to 100%.")? }
+            g.stars[star].alloc = alloc.clone()
+            g.stars[star].focus = 0
+        }
+        .Focus { star, focus } => {
+            own_star(g, e, star)?
+            if focus > 5 { no("Unknown policy.")? }
+            g.stars[star].focus = focus
+            govern(mut g, r, e)
+        }
+        .Build { star, design } => {
+            own_star(g, e, star)?
+            if design >= g.empires[e].designs.len() || !g.empires[e].designs[design].active { no("No such design.")? }
+            g.stars[star].build = design
+        }
+        .Rush { star, credits } => {
+            own_star(g, e, star)?
+            if g.empires[e].bank < credits.to_f64() || credits == 0 { no("Not enough credits.")? }
+            rush(mut g, star, credits)
+        }
+        .Move { fleet, ships, dest } => {
+            let at = NOWHERE
+            for i in 0..g.fleets.len() {
+                if g.fleets[i].id == fleet && g.fleets[i].owner == e { at = i }
+            }
+            if at == NOWHERE || dest >= g.stars.len() { no("No such fleet.")? }
+            if g.fleets[at].at == NOWHERE { no("Fleets in hyperspace cannot turn.")? }
+            if g.fleets[at].at == dest {
+                g.fleets[at].dest = NOWHERE
+                merge_fleets(mut g)
+            } else {
+                let far = reach(g, e, dest)
+                if far > fuel(g, e) + tank_bonus(g, e, ships) + 0.001 { no("Out of fuel range.")? }
+                split_move(mut g, at, ships, dest)
+            }
+        }
+        .Settle(star) => {
+            if star >= g.stars.len() || !settle_world(mut g, r, e, star) { no("No colony ship can settle there.")? }
+        }
+        .Bombard(star) => {
+            if star >= g.stars.len() || g.stars[star].owner == NOBODY || !at_war(g, e, g.stars[star].owner) { no("Nothing to bombard.")? }
+            if g.stars[star].plague > 90 { no("Already bombarded this turn.")? }
+            let foe = g.stars[star].owner
+            let b = muster(g, r, star, e, foe)
+            if side_value(r, b, 1) > 1.0 { no("Its defenders still stand.")? }
+            siege(mut g, r, star, e)
+        }
+        .Troops { from, to, n } => {
+            own_star(g, e, from)?
+            if to >= g.stars.len() || g.stars[to].owner == NOBODY || to == from { no("Troops need an inhabited world to land on.")? }
+            let foe = g.stars[to].owner
+            if foe != e && !at_war(g, e, foe) { no("We are not at war with them.")? }
+            if reach(g, e, to) > fuel(g, e) { no("Out of fuel range.")? }
+            if n == 0 || n.to_f64() > g.stars[from].pop * 0.5 { no("At most half the colonists can leave.")? }
+            send_troops(mut g, from, to, n.to_f64())
+        }
+        .Aim { field, tech } => {
+            if field >= FIELDS || !options(g, r, e, field).contains(tech) { no("That cannot be researched yet.")? }
+            g.empires[e].aim[field] = tech
+        }
+        .Fields(focus) => {
+            let sum: u64 = 0
+            for f in focus {
+                if f > 100 { no("Research shares must be 0 to 100.")? }
+                sum += f
+            }
+            if focus.len() != FIELDS || sum == 0 { no("Put research somewhere.")? }
+            g.empires[e].focus = focus.clone()
+        }
+        .Lay { slot, design } => {
+            if slot > g.empires[e].designs.len() || slot >= MAX_DESIGNS { no("No free design slot.")? }
+            let fault = design_fault(g, r, e, design)
+            if fault != "" { no(fault)? }
+            let d = finish_design(g, r, e, design.clone())
+            d.active = true
+            if d.name.trim().is_empty() || d.name.len() > 24 { d.name = "Unnamed" }
+            install_design(mut g, e, move d, slot)
+        }
+        .Scrap(slot) => {
+            let live: u64 = 0
+            for d in g.empires[e].designs {
+                if d.active { live += 1 }
+            }
+            if slot >= g.empires[e].designs.len() || live < 2 { no("Keep at least one design.")? }
+            g.empires[e].designs[slot].active = false
+            for i in 0..g.fleets.len() {
+                if g.fleets[i].owner == e && slot < g.fleets[i].ships.len() { g.fleets[i].ships[slot] = 0 }
+            }
+            drop_empty(mut g)
+        }
+        .Spy { who, pct, mission } => {
+            if who >= g.empires.len() || who == e || pct > 10 || mission > 2 { no("Spy budgets run from 0 to 10%.")? }
+            g.empires[e].spies[who] = pct
+            g.empires[e].mission[who] = mission
+        }
+        .Budget { tax, security } => {
+            if tax > 20 || security > 20 { no("At most 20%.")? }
+            g.empires[e].tax = tax
+            g.empires[e].security = security
+        }
+        .Deal { who, offer } => {
+            if who >= g.empires.len() || who == e || !g.empires[who].alive || treaty(g, e, who) == .Unmet { no("We have no contact with them.")? }
+            match offer {
+                .Gift(n) => {
+                    if n == 0 || n.to_f64() > g.empires[e].bank { no("Not enough credits.")? }
+                }
+                .War => {
+                    if at_war(g, e, who) { no("We are already at war.")? }
+                }
+                _ => {}
+            }
+            let (yes, words) = propose(mut g, r, e, who, offer)
+            return if yes { "yes:$words" } else { "no:$words" }
+        }
+        .Answer { id, yes } => answer(mut g, r, e, id, yes)
+        .Vote(who) => {
+            let .Some(c) = g.council.clone() else { fail Refused { why: "No council is in session." } }
+            if who != c.a && who != c.b && who != NOBODY { no("Not a candidate.")? }
+            c.votes[e] = who
+            g.council = .Some(move c)
+        }
+        .Defy(_) => {
+            if g.phase != .Over || g.victory != "council" || g.winner == e || g.defied { no("There is nothing to defy.")? }
+            g.defied = true
+            g.phase = .Orders
+            let emperor = g.winner
+            g.winner = NOBODY
+            g.victory = ""
+            // Everyone who bowed to the Emperor turns on the rebel.
+            for b in 0..g.empires.len() {
+                if b != e && g.empires[b].alive && !g.empires[b].human {
+                    let i = bond_ix(g, b, e)
+                    g.bonds[i].treaty = .War
+                    g.bonds[i].since = g.turn
+                    g.bonds[i].trade = 0.0
+                    g.bonds[i].mood = -60
+                    g.bonds[i].hush = g.turn + 30
+                    if b != emperor {
+                        let j = bond_ix(g, b, emperor)
+                        g.bonds[j].treaty = .Alliance
+                    }
+                }
+            }
+            tell_all(mut g, "war", "The Final War", "You refused the Emperor. Every other fleet in the galaxy now serves the throne.", "invasion", NOWHERE, emperor)
+        }
+        .EndTurn(turn) => {
+            if turn != g.turn { no("That turn has passed.")? }
+            g.submitted[e] = true
+            for i in 0..g.empires.len() {
+                if g.empires[i].human && g.empires[i].alive && !g.submitted[i] { return "waiting" }
+            }
+            end_turn(mut g, r)
+        }
+        .Round(orders) => {
+            let .Some(b) = std.mem.replace(mut g.battle, .None) else { fail Refused { why: "No battle." } }
+            if b.over {
+                close_battle(mut g, r, move b)
+                return ""
+            }
+            for o in orders {
+                if o.stack < b.stacks.len() && b.stacks[o.stack].owner == e {
+                    b.stacks[o.stack].stance = o.stance
+                    b.stacks[o.stack].aim = o.aim
+                }
+            }
+            fight_round(mut g, r, mut b)
+            g.battle = .Some(move b)
+        }
+        .AutoBattle(run) => {
+            let .Some(b) = std.mem.replace(mut g.battle, .None) else { fail Refused { why: "No battle." } }
+            if run {
+                for i in 0..b.stacks.len() {
+                    if b.stacks[i].owner == e { b.stacks[i].stance = .Retreat }
+                }
+            }
+            b.auto = true
+            while !b.over { fight_round(mut g, r, mut b) }
+            g.battle = .Some(move b)
+        }
+    }
+    ""
+}
+
+priv fn close_battle(mut g: Game, r: Rules, move b: Battle) {
+    report(mut g, b)
+    settle(mut g, r, b)
+    advance(mut g, r)
+}
+
+/// Extra range when every ship in the group carries tanks.
+pub fn tank_bonus(g: Game, e: u64, ships: Vec<u64>) -> f64 {
+    for k in 0..ships.len() {
+        if ships[k] > 0 && k < g.empires[e].designs.len() && g.empires[e].designs[k].special != .Tanks { return 0.0 }
+    }
+    3.0
+}
+
+pub fn send_troops(mut g: Game, from: u64, to: u64, n: f64) {
+    let e = g.stars[from].owner
+    g.stars[from].pop -= n
+    let id = fresh_id(mut g)
+    let x = g.stars[from].x
+    let y = g.stars[from].y
+    let warp = lv(g, e, .Warp)
+    g.convoys.push(Convoy { id, owner: e, x, y, dest: to, troops: n, warp })
+}
+
+/// Use one ark in orbit to found a colony.
+pub fn settle_world(mut g: Game, r: Rules, e: u64, star: u64) -> bool {
+    if !can_settle(g, r, e, star) { return false }
+    for i in 0..g.fleets.len() {
+        if g.fleets[i].owner != e || g.fleets[i].at != star || g.fleets[i].dest != NOWHERE { continue }
+        for k in 0..g.fleets[i].ships.len() {
+            if g.fleets[i].ships[k] > 0 && g.empires[e].designs[k].special == .Colony {
+                g.fleets[i].ships[k] -= 1
+                g.stars[star].owner = e
+                g.stars[star].pop = 3.0
+                g.stars[star].fac = 1.0
+                g.stars[star].terra = 0.0
+                g.stars[star].founded = g.turn
+                g.stars[star].focus = 1
+                g.stars[star].alloc = [0, 0, 60, 25, 15]
+                g.stars[star].build = if g.empires[e].designs.len() > 1 { 1 } else { 0 }
+                let name = g.stars[star].name.clone()
+                tell(mut g, e, "colony", "$name is ours", "The first landers are down. Three million settlers follow.", "colony", star, e)
+                drop_empty(mut g)
+                govern(mut g, r, e)
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Bomb an undefended enemy world with whatever is in orbit.
+pub fn siege(mut g: Game, r: Rules, star: u64, e: u64) {
+    let foe = g.stars[star].owner
+    let b = muster(g, r, star, e, foe)
+    b.auto = true
+    let p = 0.0
+    for i in 0..b.stacks.len() {
+        if b.stacks[i].side == 0 { b.stacks[i].stance = .Assault }
+    }
+    fight_round(mut g, r, mut b)
+    p = b.pop_lost
+    g.stars[star].plague = 99
+    settle(mut g, r, b)
+    let name = g.stars[star].name.clone()
+    let n = p.to_u64()
+    if g.stars[star].owner != NOBODY { tell(mut g, foe, "war", "$name bombarded", "$n million dead.", "invasion", star, e) }
+    shift_mood(mut g, e, foe, -5)
+}
+
+pub fn merge_fleets(mut g: Game) {
+    let i: u64 = 0
+    while i < g.fleets.len() {
+        let j = i + 1
+        while j < g.fleets.len() {
+            let same = g.fleets[i].owner == g.fleets[j].owner && g.fleets[i].at == g.fleets[j].at && g.fleets[i].at != NOWHERE && g.fleets[i].dest == NOWHERE && g.fleets[j].dest == NOWHERE
+            if same {
+                let more = g.fleets[j].ships.clone()
+                for k in 0..more.len() {
+                    while g.fleets[i].ships.len() <= k { g.fleets[i].ships.push(0) }
+                    g.fleets[i].ships[k] += more[k]
+                }
+                g.fleets.swap_remove(j) catch { NotFound => return }
+            } else {
+                j += 1
+            }
+        }
+        i += 1
+    }
+}
+
+pub fn fleet_warp(g: Game, f: Fleet) -> u64 {
+    let w: u64 = 9
+    for k in 0..f.ships.len() {
+        if f.ships[k] > 0 { w = std.num.min(w, g.empires[f.owner].designs[k].warp) }
+    }
+    w
+}
+
+/// Parsecs per turn.
+pub fn pace(warp: u64) -> f64 { 0.6 + warp.to_f64() * 0.75 }
+
+pub fn end_turn(mut g: Game, r: Rules) {
+    g.news = []
+    for i in 0..g.submitted.len() { g.submitted[i] = false }
+    for i in 0..g.stars.len() {
+        if g.stars[i].plague > 90 { g.stars[i].plague = 0 }
+    }
+    if g.council.is_some() {
+        hold_council(mut g)
+        if g.phase == .Over { return }
+    }
+    for e in 0..g.empires.len() {
+        if !g.empires[e].alive { continue }
+        if g.empires[e].human { govern(mut g, r, e) } else { ai_turn(mut g, r, e) }
+    }
+    g.turn += 1
+    for e in 0..g.empires.len() {
+        if !g.empires[e].alive { continue }
+        audit(mut g, r, e)
+        let rp = 0.0
+        for i in colonies(g, e) { rp += run_colony(mut g, r, i) }
+        let income = g.empires[e].output * g.empires[e].tax.to_f64() / 100.0 + g.empires[e].trade
+        g.empires[e].bank = std.num.max(g.empires[e].bank + income, 0.0)
+        run_research(mut g, r, e, rp)
+        run_spies(mut g, r, e)
+    }
+    travel(mut g)
+    contacts(mut g)
+    find_battles(mut g)
+    advance(mut g, r)
+}
+
+priv fn travel(mut g: Game) {
+    for i in 0..g.fleets.len() {
+        let to = g.fleets[i].dest
+        if to == NOWHERE { continue }
+        let step = pace(fleet_warp(g, g.fleets[i]))
+        g.fleets[i].at = NOWHERE
+        let d = dist(g.fleets[i].x, g.fleets[i].y, g.stars[to].x, g.stars[to].y)
+        if d <= step {
+            g.fleets[i].x = g.stars[to].x
+            g.fleets[i].y = g.stars[to].y
+            g.fleets[i].at = to
+            g.fleets[i].dest = NOWHERE
+            arrive(mut g, g.fleets[i].owner, to)
+        } else {
+            g.fleets[i].x += (g.stars[to].x - g.fleets[i].x) / d * step
+            g.fleets[i].y += (g.stars[to].y - g.fleets[i].y) / d * step
+        }
+    }
+    for i in 0..g.convoys.len() {
+        let to = g.convoys[i].dest
+        let step = pace(g.convoys[i].warp)
+        let d = dist(g.convoys[i].x, g.convoys[i].y, g.stars[to].x, g.stars[to].y)
+        if d <= step {
+            g.convoys[i].x = g.stars[to].x
+            g.convoys[i].y = g.stars[to].y
+        } else {
+            g.convoys[i].x += (g.stars[to].x - g.convoys[i].x) / d * step
+            g.convoys[i].y += (g.stars[to].y - g.convoys[i].y) / d * step
+        }
+    }
+    merge_fleets(mut g)
+}
+
+priv fn arrive(mut g: Game, e: u64, star: u64) {
+    if g.empires[e].explored[star] { return }
+    g.empires[e].explored[star] = true
+    if g.stars[star].throne && g.stars[star].guard == 1 {
+        tell(mut g, e, "throne", "Aeon, the Throneworld", "Cities the size of moons, dark for a million years. Something vast is turning to face us.", "throneworld", star, NOBODY)
+    }
+}
+
+/// Battles are queued as (star, attacker, defender) packed into one number.
+priv fn pack(star: u64, a: u64, b: u64) -> u64 { star * 10_000 + a * 100 + b }
+
+priv fn find_battles(mut g: Game) {
+    g.queue = []
+    for i in 0..g.stars.len() {
+        let here: Vec<u64> = []
+        for f in g.fleets {
+            if f.at == i && f.dest == NOWHERE && !here.contains(f.owner) { here.push(f.owner) }
+        }
+        here.sort()
+        if g.stars[i].guard > 0 {
+            for e in here { g.queue.push(pack(i, e, NOBODY)) }
+            continue
+        }
+        let own = g.stars[i].owner
+        for a in here {
+            if own != NOBODY && a != own && at_war(g, a, own) { g.queue.push(pack(i, a, own)) }
+        }
+        for a in here {
+            for b in here {
+                if a < b && a != own && b != own && at_war(g, a, b) { g.queue.push(pack(i, a, b)) }
+            }
+        }
+    }
+    // Popped from the back, so reverse to fight in star order.
+    g.queue.reverse()
+}
+
+/// Fight queued battles. Stops with `phase == Battle` when a person must command one.
+pub fn advance(mut g: Game, r: Rules) {
+    g.phase = .Orders
+    while g.queue.len() > 0 {
+        let last = g.queue.len() - 1
+        let q = g.queue[last]
+        g.queue.truncate(last)
+        let star = q / 10_000
+        let a = q / 100 % 100
+        let d = q % 100
+        // Earlier battles this turn may have settled it.
+        if ship_total(ships_at(g, a, star)) == 0 { continue }
+        if d == NOBODY && g.stars[star].guard == 0 { continue }
+        if d != NOBODY && g.stars[star].owner != d && ship_total(ships_at(g, d, star)) == 0 { continue }
+        let b = muster(g, r, star, a, d)
+        let va = side_value(r, b, 0)
+        let vd = side_value(r, b, 1)
+        if va < 0.2 && vd < 0.2 { continue }
+        // An open world with nothing in orbit is a siege, not a battle.
+        if d != NOBODY && vd < 0.2 && ship_total(ships_at(g, d, star)) == 0 {
+            let cruel = g.empires[a].persona == .Ruthless || g.empires[a].persona == .Xenophobic
+            if !g.empires[a].human && cruel && g.turn % 3 == 0 { siege(mut g, r, star, a) }
+            continue
+        }
+        let person = g.empires[a].human || (d != NOBODY && g.empires[d].human)
+        if person {
+            g.battle = .Some(move b)
+            g.phase = .Battle
+            return
+        }
+        b.auto = true
+        while !b.over { fight_round(mut g, r, mut b) }
+        settle(mut g, r, b)
+    }
+    finish_turn(mut g, r)
+}
+
+priv fn report(mut g: Game, b: Battle) {
+    let at = g.stars[b.star].name.clone()
+    for side in 0u64..2 {
+        let e = b.sides[side]
+        if e == NOBODY { continue }
+        let lost: u64 = 0
+        let slain: u64 = 0
+        for s in b.stacks {
+            if s.planet { continue }
+            if s.side == side { lost += s.start - s.count } else { slain += s.start - s.count }
+        }
+        let foe = if b.sides[1 - side] == NOBODY { "the guardians" } else { name_of(g, b.sides[1 - side]) }
+        if b.winner == side {
+            tell(mut g, e, "win", "Victory at $at", "We destroyed $slain ships of $foe and lost $lost.", "", b.star, b.sides[1 - side])
+        } else {
+            tell(mut g, e, "loss", "Driven from $at", "We lost $lost ships to $foe and destroyed $slain.", "", b.star, b.sides[1 - side])
+        }
+    }
+}
+
+priv fn finish_turn(mut g: Game, r: Rules) {
+    land_troops(mut g, r)
+    happenings(mut g, r)
+    drift(mut g, r)
+    // What each empire can currently see of its rivals' borders.
+    for e in 0..g.empires.len() {
+        for i in 0..g.stars.len() {
+            if sees(g, e, g.stars[i].x, g.stars[i].y) { g.empires[e].seen[i] = g.stars[i].owner }
+        }
+    }
+    for e in 0..g.empires.len() {
+        if !g.empires[e].alive { continue }
+        if colonies(g, e).len() == 0 {
+            g.empires[e].alive = false
+            g.fleets.retain { f => f.owner != e }
+            g.convoys.retain { c => c.owner != e }
+            g.proposals.retain { p => p.from != e && p.to != e }
+            let who = name_of(g, e)
+            tell_all(mut g, "war", "$who is no more", "Their last world has fallen silent.", "defeat", NOWHERE, e)
+            continue
+        }
+        audit(mut g, r, e)
+        let known: u64 = 0
+        for k in g.empires[e].known {
+            if k { known += 1 }
+        }
+        let pop = 0.0
+        for s in g.stars {
+            if s.owner == e { pop += s.pop }
+        }
+        g.empires[e].score = pop.to_u64() + known * 12 + colonies(g, e).len() * 15 + (military(g, e) / 10.0).to_u64()
+        let sc = g.empires[e].score
+        g.empires[e].history.push(sc)
+    }
+    let live: Vec<u64> = []
+    let person = false
+    let people = false
+    for e in 0..g.empires.len() {
+        if g.empires[e].human { people = true }
+        if g.empires[e].alive {
+            live.push(e)
+            if g.empires[e].human { person = true }
+        }
+    }
+    if live.len() == 1 || (people && !person) {
+        let best = live[0]
+        for e in live {
+            if g.empires[e].score > g.empires[best].score { best = e }
+        }
+        g.winner = best
+        g.victory = "conquest"
+        g.phase = .Over
+        return
+    }
+    call_council(mut g)
+}
+
+/// Scanner coverage from colonies and ships.
+pub fn sees(g: Game, e: u64, x: f64, y: f64) -> bool {
+    let up = lv(g, e, .Scan).to_f64()
+    for s in g.stars {
+        if s.owner == e && dist(s.x, s.y, x, y) <= 3.0 + up * 2.5 { return true }
+    }
+    for f in g.fleets {
+        if f.owner == e && dist(f.x, f.y, x, y) <= 1.0 + up { return true }
+    }
+    false
+}
+
+priv fn land_troops(mut g: Game, r: Rules) {
+    let down: Vec<Convoy> = []
+    for c in g.convoys {
+        if c.x == g.stars[c.dest].x && c.y == g.stars[c.dest].y { down.push(c) }
+    }
+    g.convoys.retain { c => !down.any({ d => d.id == c.id }) }
+    for c in down {
+        let s = c.dest
+        let own = g.stars[s].owner
+        if own == c.owner {
+            let top = max_pop(g, own, s)
+            g.stars[s].pop = std.num.min(g.stars[s].pop + c.troops, top)
+            continue
+        }
+        if own == NOBODY || !at_war(g, c.owner, own) {
+            // Nowhere to land: they come home to the nearest colony.
+            let best = NOWHERE
+            let near = 1.0e9
+            for i in colonies(g, c.owner) {
+                if star_dist(g, i, s) < near {
+                    near = star_dist(g, i, s)
+                    best = i
+                }
+            }
+            if best != NOWHERE { g.stars[best].pop += c.troops * 0.9 }
+            continue
+        }
+        invasion(mut g, r, c)
+    }
+}
+
+priv fn invasion(mut g: Game, r: Rules, c: Convoy) {
+    let s = c.dest
+    let foe = g.stars[s].owner
+    let a = c.troops
+    // Bases and warships shoot at the landers first.
+    let flak = g.stars[s].bases * 2.5 + fleet_value(g, foe, ships_at(g, foe, s)) * 0.12
+    a = std.num.max(a - flak, 0.0)
+    let d = g.stars[s].pop
+    let ba = lv(g, c.owner, .Ground).to_i64() + r.races[g.empires[c.owner].race].ground
+    let bd = lv(g, foe, .Ground).to_i64() + r.races[g.empires[foe].race].ground + 5
+    while a >= 1.0 && d >= 1.0 {
+        let x = roll(mut g, 100).to_i64() + ba
+        let y = roll(mut g, 100).to_i64() + bd
+        if x > y { d -= 1.0 } else { a -= 1.0 }
+    }
+    let name = g.stars[s].name.clone()
+    let me = name_of(g, c.owner)
+    let them = name_of(g, foe)
+    shift_mood(mut g, c.owner, foe, -10)
+    if a < 1.0 {
+        g.stars[s].pop = std.num.max(d, 1.0)
+        tell(mut g, c.owner, "loss", "Invasion of $name failed", "$them held the cities. None of our troops came back.", "invasion", s, foe)
+        tell(mut g, foe, "win", "$name holds", "We threw $me back into the sky.", "invasion", s, c.owner)
+        return
+    }
+    let fac = g.stars[s].fac
+    raze(mut g, s)
+    g.stars[s].owner = c.owner
+    g.stars[s].pop = std.num.max(a, 1.0)
+    g.stars[s].fac = fac * 0.8
+    g.stars[s].focus = 1
+    g.stars[s].build = 1
+    g.empires[c.owner].explored[s] = true
+    // Looted laboratories.
+    let loot = ""
+    let tries = std.num.min(1 + (fac / 45.0).to_u64(), 3)
+    for _ in 0..tries {
+        let list: Vec<u64> = []
+        for k in 0..r.techs.len() {
+            if g.empires[foe].known[k] && !g.empires[c.owner].known[k] { list.push(k) }
+        }
+        if list.len() == 0 { break }
+        let k = list[roll(mut g, list.len())]
+        learn(mut g, r, c.owner, k)
+        loot = "$loot ${r.techs[k].name}."
+    }
+    let extra = if loot == "" { "" } else { " Captured technology:$loot" }
+    tell(mut g, c.owner, "win", "$name is taken", "Our troops hold the capital.$extra", "invasion", s, foe)
+    tell(mut g, foe, "loss", "$name has fallen", "$me overran the last defenders.", "invasion", s, c.owner)
+    g.fleets.retain { f => !(f.owner == foe && f.at == s && f.dest == NOWHERE) }
+}
+
+/// Random events, more or less one every fifteen turns.
+priv fn happenings(mut g: Game, r: Rules) {
+    if g.turn < 20 || chance(mut g) > 0.07 { return }
+    let live: Vec<u64> = []
+    for i in 0..g.stars.len() {
+        if g.stars[i].owner != NOBODY { live.push(i) }
+    }
+    if live.len() == 0 { return }
+    let i = live[roll(mut g, live.len())]
+    let e = g.stars[i].owner
+    let name = g.stars[i].name.clone()
+    match roll(mut g, 7) {
+        0 => {
+            g.stars[i].plague = 5
+            tell_all(mut g, "event", "Plague on $name", "A sickness from the deep crust is killing millions. It should burn out in five turns.", "plague", i, e)
+        }
+        1 => {
+            g.stars[i].rich = std.num.min(g.stars[i].rich * 1.5, 4.0)
+            tell_all(mut g, "event", "Riches under $name", "Miners broke into an Architect ore vault. Output there rises by half.", "boom", i, e)
+        }
+        2 => {
+            let k = best_near(mut g, r, e)
+            if k != NOWHERE {
+                learn(mut g, r, e, k)
+                let what = r.techs[k].name.clone()
+                tell(mut g, e, "event", "Derelict near $name", "An ancient hulk drifted out of the Rift. In its hold: $what.", "derelict", i, e)
+            }
+        }
+        3 => {
+            g.empires[e].bank *= 0.6
+            tell(mut g, e, "event", "Corsairs raid $name", "They emptied the vaults and were gone by dawn. We lost 40% of the treasury.", "pirates", i, e)
+        }
+        4 => {
+            g.stars[i].fac *= 0.7
+            g.stars[i].pop *= 0.85
+            tell_all(mut g, "event", "$name's sun flares", "The star threw off its outer shell. Cities burned and factories melted.", "supernova", i, e)
+        }
+        5 => {
+            for f in 0..g.fleets.len() {
+                if g.fleets[f].at == NOWHERE {
+                    g.fleets[f].x += (chance(mut g) - 0.5) * 3.0
+                    g.fleets[f].y += (chance(mut g) - 0.5) * 3.0
+                }
+            }
+            tell_all(mut g, "event", "Rift storm", "Hyperspace is tearing. Every fleet in transit was thrown off course.", "riftstorm", NOWHERE, NOBODY)
+        }
+        _ => {
+            g.stars[i].size += 15.0
+            tell(mut g, e, "event", "$name blooms", "Dormant Architect machines woke and remade the climate. Fifteen million more can live there.", "colony", i, e)
+        }
+    }
+}
+
+priv fn best_near(mut g: Game, r: Rules, e: u64) -> u64 {
+    let list: Vec<u64> = []
+    for f in 0..FIELDS {
+        for t in options(g, r, e, f) { list.push(t) }
+    }
+    if list.len() == 0 { NOWHERE } else { list[roll(mut g, list.len())] }
+}

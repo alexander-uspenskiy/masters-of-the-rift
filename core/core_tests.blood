@@ -1,0 +1,201 @@
+namespace rift
+
+priv fn seat(seed: u64, all_ai: bool) -> Setup { Setup { seed, race: seed % 4, all_ai } }
+
+/// Play a person's empire on autopilot: end turns and auto-resolve battles.
+priv fn coast(mut g: Game, r: Rules, turns: u64) {
+    let stop = g.turn + turns
+    let guard: u64 = 0
+    while g.turn < stop && g.phase != .Over && guard < 4000 {
+        guard += 1
+        let t = g.turn
+        let cmd: Cmd = if g.phase == .Battle {
+            if g.battle is .Some(b) && b.over { .Round([]) } else { .AutoBattle(false) }
+        } else {
+            .EndTurn(t)
+        }
+        let done = try apply(mut g, r, 0, cmd)
+        assert done.is_ok()
+    }
+}
+
+test "a galaxy is fair and playable" (seed: u64) {
+    let r = Rules.new()
+    let g = new_game(r, seat(seed, false))
+    assert g.stars.len() == 36
+    assert g.empires.len() == 4
+    for e in 0..4 {
+        let near: u64 = 0
+        for i in 0..g.stars.len() {
+            if i != e && g.stars[i].size > 0.0 && r.biomes[g.stars[i].biome].hostile == 0 && star_dist(g, e, i) <= 4.0 { near += 1 }
+        }
+        assert near >= 2
+        for d in g.empires[e].designs { assert d.used <= d.space }
+    }
+    for i in 0..g.stars.len() {
+        for j in (i + 1)..g.stars.len() { assert star_dist(g, i, j) > 0.8 }
+    }
+}
+
+test "every tech is reachable by level and every weapon tech names a weapon" {
+    let r = Rules.new()
+    let field: u64 = 0
+    let level: u64 = 0
+    for t in r.techs {
+        if t.field != field { level = 0 }
+        assert t.level >= level
+        field = t.field
+        level = t.level
+        if t.eff == .Weapon { assert t.val < r.weapons.len() }
+    }
+    assert field == FIELDS - 1
+}
+
+test "the same seed gives the same history" (seed: u64) {
+    let r = Rules.new()
+    let a = new_game(r, seat(seed, true))
+    let b = new_game(r, seat(seed, true))
+    for _ in 0..60 {
+        if a.phase != .Over { end_turn(mut a, r) }
+        if b.phase != .Over { end_turn(mut b, r) }
+    }
+    assert std.json.encode(a) == std.json.encode(b)
+}
+
+test "a saved game continues exactly like the original" (seed: u64) {
+    let r = Rules.new()
+    let a = new_game(r, seat(seed, true))
+    for _ in 0..45 { end_turn(mut a, r) }
+    let b: Game = std.json.decode(std.json.encode(a))?
+    for _ in 0..30 {
+        if a.phase != .Over { end_turn(mut a, r) }
+        if b.phase != .Over { end_turn(mut b, r) }
+    }
+    assert std.json.encode(a) == std.json.encode(b)
+}
+
+test "a person can play to the end, battles included" (seed: u64) {
+    let r = Rules.new()
+    let g = new_game(r, seat(seed, false))
+    coast(mut g, r, 120)
+    assert g.turn > 30
+    for s in g.stars {
+        assert s.pop >= 0.0 && s.fac >= 0.0 && s.bases >= 0.0
+        if s.owner != NOBODY {
+            let sum: u64 = 0
+            for a in s.alloc { sum += a }
+            assert sum == 100
+        }
+    }
+}
+
+test "the view hides what scanners cannot see" {
+    let r = Rules.new()
+    let g = new_game(r, seat(3, false))
+    let v = view(g, r, 0)
+    for i in 1u64..4 {
+        assert v.stars[i].owner == NOBODY
+        assert v.stars[i].pop == 0.0
+        assert !v.stars[i].known
+        assert v.empires[i].name == "Unknown"
+    }
+    for f in v.fleets { assert f.owner == 0 }
+    let text = std.json.encode(v)
+    assert !text.contains(g.empires[1].name)
+}
+
+test "battles only ever remove ships" (seed: u64) {
+    let r = Rules.new()
+    let g = new_game(r, seat(seed, true))
+    add_ships(mut g, 0, 1, 1, 30)
+    add_ships(mut g, 0, 1, 3, 6)
+    g.stars[1].bases = 3.0
+    let b = muster(g, r, 1, 0, 1)
+    b.auto = true
+    let rounds: u64 = 0
+    while !b.over && rounds < 100 {
+        fight_round(mut g, r, mut b)
+        rounds += 1
+        for s in b.stacks {
+            assert s.count <= s.start
+            assert s.top <= s.hp
+        }
+    }
+    assert b.over
+    settle(mut g, r, b)
+    assert ship_count(g, 0, 1) <= 31
+    assert g.stars[1].bases <= 3.0
+}
+
+test "better fleets win" {
+    let r = Rules.new()
+    let wins: u64 = 0
+    for seed in 0u64..20 {
+        let g = new_game(r, seat(seed, true))
+        add_ships(mut g, 0, 1, 1, 60)
+        let b = muster(g, r, 1, 0, 1)
+        b.auto = true
+        while !b.over { fight_round(mut g, r, mut b) }
+        if b.winner == 0 { wins += 1 }
+    }
+    assert wins >= 18
+}
+
+test "the automatic designer never overfills a hull" {
+    let r = Rules.new()
+    let g = new_game(r, seat(1, true))
+    for t in 0..r.techs.len() {
+        learn(mut g, r, 0, t)
+        if t % 4 != 0 { continue }
+        for h in 0u64..4 {
+            for role in [Role.Scout, Role.Warship, Role.Missile, Role.Bomber] {
+                let d = auto_design(g, r, 0, role, h, 3)
+                assert design_fault(g, r, 0, d) == ""
+            }
+        }
+    }
+}
+
+/// Garbage orders must be refused, never trap: a trap would end the browser session.
+test "wild orders are refused, not fatal" (seed: u64) {
+    let r = Rules.new()
+    let g = new_game(r, seat(seed, false))
+    let x = std.rand.seeded(seed + 77)
+    for n in 0u64..500 {
+        let a = if x.below(4) == 0 { x.below(2000) } else { x.below(6) }
+        let b = if x.below(4) == 0 { x.below(2000) } else { x.below(6) }
+        let c = x.below(110)
+        let cmd: Cmd = match x.below(18) {
+            0 => .Alloc { star: a, alloc: [c, 100 - std.num.min(c, 100), 0, 0, 0] }
+            1 => .Focus { star: a, focus: b }
+            2 => .Build { star: a, design: b }
+            3 => .Rush { star: a, credits: c }
+            4 => .Move { fleet: a, ships: [b, c], dest: x.below(40) }
+            5 => .Settle(a)
+            6 => .Bombard(a)
+            7 => .Troops { from: a, to: b, n: c }
+            8 => .Aim { field: a, tech: c }
+            9 => .Fields([a, b, c])
+            10 => .Lay { slot: a, design: Design { name: "x", hull: b, warp: b, weapons: [WSlot { w: a, n: c }] } }
+            11 => .Scrap(a)
+            12 => .Spy { who: a, pct: b, mission: b }
+            13 => .Budget { tax: b, security: a }
+            14 => .Deal { who: a, offer: .Swap { want: b, give: c } }
+            15 => .Vote(a)
+            16 => .Round([Order { stack: a, stance: .Engage, aim: b }])
+            _ => .AutoBattle(false)
+        }
+        let _ = try apply(mut g, r, a % 7, cmd)
+        if n % 12 == 0 && g.phase != .Over { coast(mut g, r, 1) }
+    }
+    let v = view(g, r, 0)
+    assert v.stars.len() == 36
+}
+
+test "council thresholds fall with time but never below a majority" {
+    let r = Rules.new()
+    let g = new_game(r, seat(1, true))
+    assert majority(g) == 67
+    g.turn = 400
+    assert majority(g) == 51
+}

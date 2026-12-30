@@ -1,0 +1,112 @@
+namespace bake
+
+/// Mean absolute difference of channel 0 between columns `a` and `b`.
+priv fn column_step(px: [u8], w: u64, h: u64, a: u64, b: u64) -> u64 {
+    let sum: u64 = 0
+    for y in 0..h {
+        let p = px[(y * w + a) * 4].to_u64()
+        let q = px[(y * w + b) * 4].to_u64()
+        sum += if p > q { p - q } else { q - p }
+    }
+    sum
+}
+
+/// Mean absolute difference of channel 0 between rows `a` and `b`.
+priv fn row_step(px: [u8], w: u64, a: u64, b: u64) -> u64 {
+    let sum: u64 = 0
+    for x in 0..w {
+        let p = px[(a * w + x) * 4].to_u64()
+        let q = px[(b * w + x) * 4].to_u64()
+        sum += if p > q { p - q } else { q - p }
+    }
+    sum
+}
+
+/// Largest step between neighbouring columns or rows inside the image.
+priv fn worst_inner(px: [u8], size: u64) -> (u64, u64) {
+    let col: u64 = 0
+    let row: u64 = 0
+    for i in 0..size - 1 {
+        col = std.num.max(col, column_step(px, size, size, i, i + 1))
+        row = std.num.max(row, row_step(px, size, i, i + 1))
+    }
+    (col, row)
+}
+
+test "noise texture wraps without a seam" {
+    let px = noise_pixels(128)
+    let (col, row) = worst_inner(px, 128)
+    assert column_step(px, 128, 128, 127, 0) <= col
+    assert row_step(px, 128, 127, 0) <= row
+}
+
+test "nebula is deterministic, mostly dark and seamless in x" {
+    provide { std.tasks.PoolTasks } {
+        let w: u64 = 128
+        let h: u64 = 64
+        let px = nebula_pixels(palette(0), w, h)
+        assert px == nebula_pixels(palette(0), w, h)
+        let worst: u64 = 0
+        for x in 0..w - 1 { worst = std.num.max(worst, column_step(px, w, h, x, x + 1)) }
+        assert column_step(px, w, h, w - 1, 0) <= worst
+        let total: u64 = 0
+        for i in 0..w * h { total += px[i * 4].to_u64() + px[i * 4 + 1].to_u64() + px[i * 4 + 2].to_u64() }
+        assert total / (w * h * 3) < 70
+    }
+}
+
+test "hull plates cover the torus exactly once" {
+    let size: u64 = 1024
+    let cover: Vec<u8> = Vec.filled(size * size, 0)
+    let plates = hull_plates(size, 77)
+    for p in plates {
+        for y in 0..p.h {
+            for x in 0..p.w { cover[(p.y + y) % size * size + (p.x + x) % size] += 1 }
+        }
+    }
+    let wrong: u64 = 0
+    for c in cover { if c != 1 { wrong += 1 } }
+    assert wrong == 0
+    assert plates.len() > 40
+}
+
+test "smoke alpha fades to nothing at every cell edge" {
+    provide { std.tasks.PoolTasks } {
+        let cell: u64 = 64
+        let size = cell * 2
+        let px = smoke_pixels(2, cell)
+        let edge: u64 = 0
+        let middle: u64 = 0
+        for i in 0..size {
+            for k in 0u64..3 {
+                let line = std.num.min(k * cell, size - 1)
+                edge += px[(line * size + i) * 4 + 3].to_u64() + px[(i * size + line) * 4 + 3].to_u64()
+            }
+        }
+        for k in 0u64..4 {
+            let at = (cell / 2 + k / 2 * cell) * size + cell / 2 + k % 2 * cell
+            middle += px[at * 4 + 3].to_u64()
+        }
+        assert edge == 0
+        assert middle > 400
+    }
+}
+
+test "every clip is audible, finite, unclipped and deterministic" {
+    for id in 2u64..AUDIO_CLIPS {
+        let clip = bake_clip(id)
+        assert clip_ok(clip.samples)
+    }
+    assert bake_clip(11).samples == bake_clip(11).samples
+}
+
+test "loops are quiet and join without a click" {
+    for id in 0u64..2 {
+        let x = bake_clip(id).samples
+        assert clip_ok(x)
+        let worst: f32 = 0.0
+        for i in 1..x.len() { worst = std.f32.max(worst, std.f32.abs(x[i] - x[i - 1])) }
+        assert std.f32.abs(x[0] - x[x.len() - 1]) <= worst
+        assert peak(x) <= 0.51
+    }
+}

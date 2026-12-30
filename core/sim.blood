@@ -1,0 +1,53 @@
+/// Balance lab: computer-only games, played flat out.
+namespace rift.sim
+
+/// `sim FIRST COUNT TURNS [LEVEL]`: one line per game, as `key=value` fields for tools/balance.py.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let a = std.os.args()
+    let first = number(a, 0, 1)
+    let count = number(a, 1, 8)
+    let turns = number(a, 2, 250)
+    let level = number(a, 3, 2)
+    let r = rift.Rules.new()
+    let out = std.bytes.Bytes.new()
+    for s in first..(first + count) {
+        let g = rift.new_game(r, rift.Setup { seed: s, level, race: s % 4, rivals: 3, all_ai: true })
+        let war: u64 = 0
+        out.push_str("seed=$s")
+        while g.turn < turns && g.phase != .Over {
+            rift.end_turn(mut g, r)
+            if war == 0 {
+                for b in g.bonds {
+                    if b.treaty == .War { war = g.turn }
+                }
+            }
+            if g.turn % 50 == 0 {
+                for e in g.empires {
+                    out.push_str(" out${g.turn}_${r.races[e.race].id}=${e.output.to_u64()}")
+                }
+            }
+        }
+        let best: u64 = 0
+        for e in 0..g.empires.len() {
+            if g.empires[e].score > g.empires[best].score { best = e }
+        }
+        let win = if g.winner == rift.NOBODY { best } else { g.winner }
+        let how = if g.victory == "" { "time" } else { g.victory.clone() }
+        out.push_str(" win=${r.races[g.empires[win].race].id} how=$how end=${g.turn} war=$war")
+        for e in 0..g.empires.len() {
+            let id = r.races[g.empires[e].race].id.clone()
+            let known: u64 = 0
+            for k in g.empires[e].known {
+                if k { known += 1 }
+            }
+            out.push_str(" col_$id=${rift.colonies(g, e).len()} tech_$id=$known mil_$id=${rift.military(g, e).to_u64()} score_$id=${g.empires[e].score}")
+        }
+        out.push_str("\n")
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    0
+}
+
+priv fn number(a: Vec<str>, i: u64, d: u64) -> u64 {
+    if i < a.len() { std.num.parse_u64(a[i]) ?? d } else { d }
+}

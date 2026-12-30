@@ -1,0 +1,108 @@
+namespace bake
+
+/// One output file: its name and encoded bytes.
+pub struct Asset {
+    name: str
+    bytes: Vec<u8>
+}
+
+const TEX_JOBS: u64 = 6
+pub const AUDIO_CLIPS: u64 = 22
+
+/// `bake tex|audio|all OUTDIR`: textures go to OUTDIR/tex, audio to OUTDIR/audio.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 || !(args[0] == "tex" || args[0] == "audio" || args[0] == "all") {
+        std.sys.Stdio.eprintln("usage: bake tex|audio|all OUTDIR")
+        return 2
+    }
+    provide { std.tasks.PoolTasks } {
+        try {
+            run(args[0], args[1])?
+            0u8
+        } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("bake: cannot write $path")
+                1u8
+            }
+            BadClip { name } => {
+                std.sys.Stdio.eprintln("bake: clip $name is silent, clipped or not finite")
+                1u8
+            }
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+                std.sys.Stdio.eprintln("bake: png encoding failed")
+                1u8
+            }
+            audio.Error { detail } => {
+                std.sys.Stdio.eprintln("bake: wav encoding failed: $detail")
+                1u8
+            }
+        }
+    }
+}
+
+priv fn run(what: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, BadClip, image.Error, audio.Error } {
+    let tex = what == "tex" || what == "all"
+    let snd = what == "audio" || what == "all"
+    let tex_dir = std.path.join(out, "tex")
+    let audio_dir = std.path.join(out, "audio")
+    let jobs: Vec<u64> = []
+    // Audio job ids follow the texture ids; the long loops come first so workers stay busy.
+    if tex {
+        std.sys.Fs.make_dir_all(tex_dir)?
+        for i in 0..TEX_JOBS { jobs.push(i) }
+    }
+    if snd {
+        std.sys.Fs.make_dir_all(audio_dir)?
+        for i in 0..AUDIO_CLIPS { jobs.push(TEX_JOBS + i) }
+    }
+    let results = std.tasks.par_map_dynamic(jobs, 1, { id => bake_job(id) })
+    for r in results {
+        match r {
+            .Tex(a) => write_asset(tex_dir, a)?,
+            .Snd(a) => write_asset(audio_dir, a)?,
+            .Bad(name) => fail BadClip { name: name.clone() },
+            .NoPng => fail image.Error.Unsupported,
+            .NoWav => fail audio.Error { detail: "encode" },
+        }
+    }
+}
+
+priv fn write_asset(dir: str, a: Asset) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let path = std.path.join(dir, a.name)
+    let size = a.bytes.len()
+    std.sys.Fs.write(path, a.bytes)?
+    std.sys.Stdio.write_out("$path $size\n")?
+}
+
+pub struct BadClip {
+    name: str
+}
+
+pub enum Baked {
+    Tex(Asset)
+    Snd(Asset)
+    Bad(str)
+    NoPng
+    NoWav
+}
+
+priv fn bake_job(id: u64) -> Baked needs { std.tasks.Tasks } {
+    if id < TEX_JOBS {
+        try {
+            Baked.Tex(bake_texture(id)?)
+        } catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => Baked.NoPng
+        }
+    } else {
+        let clip = bake_clip(id - TEX_JOBS)
+        if !clip_ok(clip.samples) { return .Bad(clip.name.clone()) }
+        try {
+            let bytes = audio.encode_wav_mono_i16(clip.samples, RATE)?
+            Baked.Snd(Asset { name: "${clip.name}.wav", bytes })
+        } catch {
+            audio.Error { .. } => Baked.NoWav
+        }
+    }
+}
