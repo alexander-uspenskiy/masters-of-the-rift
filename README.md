@@ -17,11 +17,14 @@ The Architects are gone. Their Throneworld, Aeon, waits at the heart of the Rift
 | | |
 |---|---|
 | ![The galaxy map](docs/images/map.jpg) **The galaxy.** 24 to 50 stars, generated from a seed and fair to every homeworld | ![Choosing a race](docs/images/races.jpg) **Four races.** Terran diplomats, Vrakh warriors, Syllith builders, Aethari scholars |
-| ![The shipyard](docs/images/yard.jpg) **The shipyard.** Four hulls and 13 weapons; you design the ships | ![Diplomacy](docs/images/diplomacy.jpg) **Diplomacy.** Treaties, trade, technology swaps, spies, and leaders with their own goals |
-| ![A fleet battle](docs/images/battle2.jpg) **Battles.** Give orders each round and watch the fleets carry them out | ![The title screen](docs/images/title.jpg) **Five difficulty levels.** On the middle one, neither side has a hidden bonus |
+| ![The shipyard](docs/images/yard.jpg) **The shipyard.** Four hulls and 15 weapons; you design the ships | ![Diplomacy](docs/images/diplomacy.jpg) **Diplomacy.** Treaties, trade, technology swaps, spies, and leaders with their own goals |
+| ![A fleet battle](docs/images/battle2.jpg) **Battles.** Flank, evade, stand off, or board a beaten ship and keep it | ![The title screen](docs/images/title.jpg) **Five difficulty levels.** On the middle one, neither side has a hidden bonus |
 
 - **73 technologies in six fields.** Each empire can only discover part of them, so trading and stealing matter.
 - **Five spending channels per colony** (ships, defence, industry, ecology, research), not building queues, so a large empire stays quick to run.
+- **Planet surfaces.** Visit any world and see its city, factories, shipyard and silos as they really stand.
+- **Crews and prizes.** Crews that survive become veterans, and captured ships can teach you their technology.
+- **An advisor** that points out what needs you most, with a one-click remedy where there is one.
 - **A galactic council** that can elect an emperor. The loser can refuse and fight everyone.
 - **Saves after every order**, in the browser, or to a file.
 
@@ -101,7 +104,7 @@ sequenceDiagram
 | [`api.blood`](core/api.blood) | The functions the browser calls |
 | [`sim.blood`](core/sim.blood) | The native balance simulator |
 
-The core is about 4,400 lines of Blood and compiles to a 0.8 MB WebAssembly file. The browser side is about 1,000 lines of dense JavaScript.
+The core is about 5,600 lines of Blood and compiles to a 0.9 MB WebAssembly file. The browser side is about 1,600 lines of dense JavaScript.
 
 ## How Blood is used
 
@@ -195,6 +198,8 @@ test "wild orders are refused, not fatal" (seed: u64) { ... }
 
 Then open http://localhost:8321. The compiled core is in the repository, so there is nothing to build first.
 
+To play with friends on the same network, run `node server/local.mjs 8790` instead and choose **Play with friends**.
+
 ## Build and check
 
 | Command | What it does |
@@ -205,9 +210,11 @@ Then open http://localhost:8321. The compiled core is in the repository, so ther
 | `python3 tools/balance.py 600 300 2` | AI-only balance games: count, turns, level |
 | `node tools/playtest.mjs 24 2 1` | Scripted human player: games, level, first seed |
 | `node tools/saves.mjs` | Save files: exact restore, damaged ones refused |
+| `python3 tools/duel.py` | Fleet against fleet, one difference at a time |
+| `node tools/rooms.mjs` | A shared game: a battle between two people, the clock, an absent player |
 | `node tools/twoseat.mjs` | Two human seats, and a replay that must end identically |
 
-In the latest balance run of 600 computer-only games, the four races won between 21.5% and 28.8% each. The numbers and method are in the [design notes](docs/DESIGN.md).
+In the latest balance run of 600 computer-only games, the four races won between 20.5% and 30.5% each. The numbers and method are in the [design notes](docs/DESIGN.md).
 
 ## Regenerate assets
 
@@ -218,9 +225,9 @@ In the latest balance run of 600 computer-only games, the four races won between
 
 ## What comes next
 
-Multiplayer. The core already has several human seats, simultaneous turns and private views; `twoseat.mjs` tests them. What is missing is the server and the waiting room: see the [plan](docs/MULTIPLAYER.md).
+Multiplayer over the internet. Rooms, bots and shared battles work on a local network; what is missing is hosting: see [multiplayer](docs/MULTIPLAYER.md).
 
-More: [design](docs/DESIGN.md) · [multiplayer plan](docs/MULTIPLAYER.md) · [asset contract](docs/ASSETS.md)
+More: [design](docs/DESIGN.md) · [multiplayer](docs/MULTIPLAYER.md) · [asset contract](docs/ASSETS.md)
 
 ## Copyright
 

@@ -23,7 +23,7 @@ Difficulty scales rival output (Cadet 0.65, Captain 0.85, Commander 1.0, Warlord
 
 ## Measured balance
 
-- `python3 tools/balance.py 600 300 2` plays AI-only games. Latest: Terran 28.8% of wins, Vrakh 25.0%, Syllith 24.7%, Aethari 21.5%; median game 200 turns; first war near turn 73; 576 of 600 ended by council. In 200 games each at Cadet and Architect, every race took between 21% and 29% of wins.
+- `python3 tools/balance.py 600 300 2` plays AI-only games. Latest: Terran 30.5% of wins, Vrakh 27.8%, Aethari 21.2%, Syllith 20.5%; median game 225 turns; first war near turn 73; 578 of 600 ended by council. In 600 games each at Cadet and Architect, every race took between 18.7% and 32.3% of wins.
 - `node tools/playtest.mjs 24 <level> 1` plays the human seat with a simple script. Wins out of 24: Cadet 19, Captain 9, Commander 1, Warlord 2, Architect 0. The script plays far worse than an attentive person, so read this as an ordering, not as your odds.
 
 ## Architecture
