@@ -4,6 +4,10 @@ namespace rift.sim
 /// `sim FIRST COUNT TURNS [LEVEL]`: one line per game, as `key=value` fields for tools/balance.py.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let a = std.os.args()
+    if a.len() > 0 && a[0] == "duel" {
+        std.sys.Stdio.write_out(duels().view_of())?
+        return 0
+    }
     let first = number(a, 0, 1)
     let count = number(a, 1, 8)
     let turns = number(a, 2, 250)
@@ -42,6 +46,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
             }
             out.push_str(" col_$id=${rift.colonies(g, e).len()} tech_$id=$known mil_$id=${rift.military(g, e).to_u64()} score_$id=${g.empires[e].score}")
         }
+        for e in 0..g.empires.len() {
+            let id = r.races[g.empires[e].race].id.clone()
+            let prizes: u64 = 0
+            let vets: u64 = 0
+            let ships: u64 = 0
+            for f in g.fleets {
+                if f.owner != e { continue }
+                for k in 0..f.ships.len() {
+                    if g.empires[e].designs[k].prize { prizes += f.ships[k] }
+                    if rift.rank_of(rift.fleet_xp(f, k)) >= 2 { vets += f.ships[k] }
+                    ships += f.ships[k]
+                }
+            }
+            out.push_str(" prize_$id=$prizes vet_$id=$vets ships_$id=$ships")
+        }
         out.push_str("\n")
     }
     std.sys.Stdio.write_out(out.view_of())?
@@ -50,4 +69,155 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError
 
 priv fn number(a: Vec<str>, i: u64, d: u64) -> u64 {
     if i < a.len() { std.num.parse_u64(a[i]) ?? d } else { d }
+}
+
+/// One fleet in the battle lab: a design mix bought with the same budget as the other side's.
+@derive(std.Json)
+priv struct Squad { hull: u64, role: rift.Role, guard: f64 = 0.0, tractor: f64 = 0.0, stance: rift.Stance, share: f64 = 1.0 }
+
+/// Mean results of many fights: wins for side 0, value lost by each side, ships taken by side 0.
+@derive(Copy)
+priv struct Tally { wins: f64, lost: f64, slain: f64, taken: f64, rounds: f64 }
+
+priv fn refit(g: rift.Game, r: rift.Rules, e: u64, s: Squad, foe: u64) -> rift.Design {
+    let d = rift.auto_design(g, r, e, s.role, s.hull, foe)
+    // Rebuild the mounts: extras first, then the same guns in what is left.
+    let guns: Vec<rift.WSlot> = []
+    for w in d.weapons {
+        if w.w != rift.GUARD && w.w != rift.TRACTOR { guns.push(w) }
+    }
+    d.weapons = []
+    let bare = rift.finish_design(g, r, e, d.clone())
+    let free = bare.space - bare.used
+    if s.guard > 0.0 { d.weapons.push(rift.WSlot { w: rift.GUARD, n: std.num.max((free * s.guard / r.weapons[rift.GUARD].space + 0.5).to_u64(), 1) }) }
+    if s.tractor > 0.0 { d.weapons.push(rift.WSlot { w: rift.TRACTOR, n: std.num.max((free * s.tractor / r.weapons[rift.TRACTOR].space + 0.5).to_u64(), 1) }) }
+    for i in 0..guns.len() {
+        let now = rift.finish_design(g, r, e, d.clone())
+        let w = r.weapons[guns[i].w]
+        let each = w.space * rift.miniature(w.level, rift.field_level(g, r, e, 5))
+        let room = ((now.space - now.used) / each).to_u64()
+        let n = if i + 1 == guns.len() { room } else { std.num.min(room, (guns[i].n.to_f64() * (1.0 - s.guard - s.tractor)).to_u64()) }
+        if n > 0 { d.weapons.push(rift.WSlot { w: guns[i].w, n }) }
+    }
+    rift.finish_design(g, r, e, move d)
+}
+
+priv fn foe_n(b: rift.Battle, side: u64) -> f64 {
+    let n = 0.0
+    for s in b.stacks {
+        if s.side == side { n += s.start.to_f64() }
+    }
+    std.num.max(n, 1.0)
+}
+
+priv fn clash(r: rift.Rules, tier: u64, a: Vec<Squad>, b: Vec<Squad>, xa: f64, xb: f64, budget: f64, extra: f64) -> Tally {
+    let sum = Tally { wins: 0.0, lost: 0.0, slain: 0.0, taken: 0.0, rounds: 0.0 }
+    let trials: u64 = 60
+    for seed in 0..trials {
+        // Same race on both sides, so only the fleets differ.
+        let g = rift.new_game(r, rift.Setup { seed: seed + 1, seats: [0, 1], humans: [0, 1], rivals: 1 })
+        g.empires[1].race = 0
+        let calm = g.empires[0].persona
+        let aim = g.empires[0].goal
+        g.empires[1].persona = calm
+        g.empires[1].goal = aim
+        for e in 0u64..2 {
+            for t in 0..r.techs.len() {
+                if r.techs[t].level <= tier { rift.learn(mut g, r, e, t) }
+            }
+            g.empires[e].designs = []
+        }
+        g.fleets = []
+        let foe = rift.lv(g, 0, .Shield)
+        let stance: Vec<rift.Stance> = []
+        for e in 0u64..2 {
+            let list = if e == 0 { a } else { b }
+            for k in 0..list.len() {
+                let d = refit(g, r, e, list[k], foe)
+                let n = std.num.max((budget * (if e == 0 { extra } else { 1.0 }) * list[k].share / d.cost + 0.5).to_u64(), 1)
+                g.empires[e].designs.push(move d)
+                // Deep space: nobody's bases interfere.
+                rift.add_ships(mut g, e, 5, k, n)
+                for i in 0..g.fleets.len() {
+                    if g.fleets[i].owner == e { rift.set_xp(mut g, i, k, if e == 0 { xa } else { xb }) }
+                }
+                stance.push(list[k].stance)
+            }
+        }
+        // Swap ends every other fight: the attacker's side has no advantage in the average.
+        let flip = seed % 2 == 1
+        let w = rift.muster(g, r, 5, if flip { 1 } else { 0 }, if flip { 0 } else { 1 })
+        for i in 0..w.stacks.len() {
+            let s = if w.stacks[i].owner == 0 { a[w.stacks[i].design].stance } else { b[w.stacks[i].design].stance }
+            w.stacks[i].stance = s
+        }
+        while !w.over { rift.fight_round(mut g, r, mut w) }
+        let mine: u64 = if flip { 1 } else { 0 }
+        let draw = w.round >= rift.MAX_ROUNDS
+        sum.wins += if draw { 0.5 } else if w.winner == mine { 1.0 } else { 0.0 }
+        sum.rounds += w.round.to_f64()
+        for s in w.stacks {
+            let v = (s.start - s.count - (if s.side == w.winner { s.lame } else { 0 })).to_f64() / s.start.to_f64()
+            let c = if s.side == mine { a[s.design].share } else { b[s.design].share }
+            if s.side == mine { sum.lost += v * c } else { sum.slain += v * c }
+        }
+        for p in w.prizes {
+            if p.side == mine && w.winner == mine { sum.taken += 1.0 / foe_n(w, 1 - mine) }
+        }
+    }
+    let n = trials.to_f64()
+    Tally { wins: sum.wins / n, lost: sum.lost / n, slain: sum.slain / n, taken: sum.taken / n, rounds: sum.rounds / n }
+}
+
+/// `sim duel`: equal budgets, one difference at a time.
+priv fn duels() -> std.bytes.Bytes {
+    let r = rift.Rules.new()
+    let out = std.bytes.Bytes.new()
+    for tier in [2u64, 4, 6, 8] {
+        for hull in [1u64, 2, 3] {
+            if hull == 3 && tier < 6 { continue }
+            let budget: f64 = match hull {
+                1 => 1200.0
+                2 => 4000.0
+                _ => 14000.0
+            }
+            let line = Squad { hull, role: .Warship, stance: .Engage }
+            let half = Squad { hull, role: .Warship, stance: .Engage, share: 0.5 }
+            let wing = Squad { hull, role: .Warship, stance: .Flank, share: 0.5 }
+            let rockets = Squad { hull, role: .Missile, stance: .Standoff }
+            let shy = Squad { hull, role: .Warship, stance: .Evade }
+            let watch = Squad { hull, role: .Warship, guard: 0.1, stance: .Engage }
+            let pirates = Squad { hull, role: .Warship, tractor: 0.15, stance: .Board }
+            let idle = Squad { hull, role: .Warship, tractor: 0.15, stance: .Engage }
+            say(mut out, tier, hull, "same", clash(r, tier, [line.clone()], [line.clone()], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "split", clash(r, tier, [half.clone(), half.clone()], [line.clone()], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "pincer", clash(r, tier, [half.clone(), wing.clone()], [line.clone()], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "pincer2", clash(r, tier, [half.clone(), wing.clone()], [half.clone(), half.clone()], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "evade", clash(r, tier, [shy.clone()], [line.clone()], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "missiles", clash(r, tier, [rockets.clone()], [line.clone()], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "mis/guard", clash(r, tier, [rockets.clone()], [watch.clone()], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "guardidle", clash(r, tier, [watch.clone()], [line.clone()], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "board", clash(r, tier, [pirates.clone()], [line.clone()], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "boardidle", clash(r, tier, [idle.clone()], [line.clone()], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "seasoned", clash(r, tier, [line.clone()], [line.clone()], 25.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "veteran", clash(r, tier, [line.clone()], [line.clone()], 50.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "elite", clash(r, tier, [line.clone()], [line.clone()], 90.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "x110", clash(r, tier, [line.clone()], [line.clone()], 0.0, 0.0, budget, 1.1))
+            say(mut out, tier, hull, "x120", clash(r, tier, [line.clone()], [line.clone()], 0.0, 0.0, budget, 1.2))
+            say(mut out, tier, hull, "x135", clash(r, tier, [line.clone()], [line.clone()], 0.0, 0.0, budget, 1.35))
+            say(mut out, tier, hull, "board120", clash(r, tier, [pirates.clone()], [line.clone()], 0.0, 0.0, budget, 1.2))
+            say(mut out, tier, hull, "board150", clash(r, tier, [pirates.clone()], [line.clone()], 0.0, 0.0, budget, 1.5))
+            say(mut out, tier, hull, "mis/guard2", clash(r, tier, [rockets.clone()], [Squad { hull, role: .Warship, guard: 0.2, stance: .Engage }], 0.0, 0.0, budget, 1.0))
+            say(mut out, tier, hull, "eliteboard", clash(r, tier, [pirates.clone()], [line.clone()], 90.0, 0.0, budget, 1.0))
+        }
+    }
+    out
+}
+
+priv fn say(mut out: std.bytes.Bytes, tier: u64, hull: u64, name: str, t: Tally) {
+    let pc = (t.wins * 100.0).to_u64()
+    let lost = (t.lost * 100.0).to_u64()
+    let slain = (t.slain * 100.0).to_u64()
+    let taken = (t.taken * 100.0).to_u64()
+    out.push_str("tier=$tier hull=$hull name=$name win=$pc lost=$lost slain=$slain taken=$taken rounds=${t.rounds.to_u64()}\n")
 }

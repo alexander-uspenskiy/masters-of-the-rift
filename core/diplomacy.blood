@@ -408,7 +408,7 @@ pub fn hold_council(mut g: Game) {
         let w = c.weight[e]
         all += w
         let v = c.votes[e]
-        if !g.empires[e].human {
+        if !at_table(g, e) {
             v = if e == c.a || e == c.b {
                 e
             } else {

@@ -7,6 +7,9 @@ pub const NOBODY: u64 = 99
 pub const NOWHERE: u64 = 999
 pub const FIELDS: u64 = 6
 pub const MAX_DESIGNS: u64 = 6
+/// Weapon ids of the two mounts that do no damage.
+pub const GUARD: u64 = 13
+pub const TRACTOR: u64 = 14
 
 @derive(Copy, Eq, std.Json)
 pub enum Eff {
@@ -93,7 +96,7 @@ pub fn techs() -> Vec<Tech> {
         t(1, 1, "Lean Foundries", .FacCost, 2, "Factories cost 8."),
         t(1, 2, "Tritanium Armour", .Armor, 1, "Hull strength x1.5."),
         t(1, 2, "Clean Industry", .Clean, 20, "Factories pollute 20% less."),
-        t(1, 3, "Powered Exo-Suits", .Ground, 10, "Ground combat +10."),
+        t(1, 3, "Powered Exo-Suits", .Ground, 10, "Ground combat +10. Opens tractor beams and boarding."),
         t(1, 4, "Modular Foundries", .FacCost, 4, "Factories cost 6."),
         t(1, 4, "Zerium Armour", .Armor, 2, "Hull strength x2.1."),
         t(1, 5, "Damage Control", .Repair, 10, "Ships repair 10% each round."),
@@ -107,7 +110,7 @@ pub fn techs() -> Vec<Tech> {
         t(2, 1, "Deflector I", .Shield, 1, "Absorbs 1 from every hit."),
         t(2, 2, "Planetary Shield V", .PShield, 5, "Colonies absorb 5 from every hit."),
         t(2, 3, "Deflector II", .Shield, 2, "Absorbs 2 from every hit."),
-        t(2, 4, "Personal Aegis", .Ground, 20, "Ground combat +20."),
+        t(2, 4, "Personal Aegis", .Ground, 20, "Ground combat +20. Opens tractor beams and boarding."),
         t(2, 4, "Deflector III", .Shield, 4, "Absorbs 4 from every hit."),
         t(2, 5, "Planetary Shield X", .PShield, 10, "Colonies absorb 10 from every hit."),
         t(2, 6, "Deflector IV", .Shield, 6, "Absorbs 6 from every hit."),
@@ -144,7 +147,7 @@ pub fn techs() -> Vec<Tech> {
         t(5, 1, "Fusion Bomb", .Weapon, 2, "Bomb for cracking colonies."),
         t(5, 2, "Ion Cannon", .Weapon, 3, "Stronger beam."),
         t(5, 2, "Hyper-V Rockets", .Weapon, 4, "Faster, harder missiles."),
-        t(5, 3, "Pulse Rifles", .Ground, 8, "Ground combat +8."),
+        t(5, 3, "Pulse Rifles", .Ground, 8, "Ground combat +8. Opens tractor beams and boarding."),
         t(5, 4, "Neutron Blaster", .Weapon, 5, "Beam with real punch."),
         t(5, 4, "Merculite Missiles", .Weapon, 6, "Heavy guided missiles."),
         t(5, 5, "Fusion Lance", .Weapon, 7, "Long-range beam."),
@@ -162,6 +165,10 @@ pub enum WKind {
     Missile
     Torpedo
     Bomb
+    /// Small rockets that shoot down incoming missiles.
+    Guard
+    /// Holds a ship still so that marines can cross.
+    Tractor
 }
 
 @derive(std.Json)
@@ -181,18 +188,20 @@ pub struct Weapon {
 pub fn weapons() -> Vec<Weapon> {
     [
         Weapon { name: "Laser", kind: .Beam, level: 1, lo: 1, hi: 4, range: 22.0, ammo: 0, space: 8.0, cost: 3.0 },
-        Weapon { name: "Nuclear Missile", kind: .Missile, level: 1, lo: 4, hi: 4, range: 60.0, ammo: 4, space: 14.0, cost: 5.0 },
+        Weapon { name: "Nuclear Missile", kind: .Missile, level: 1, lo: 4, hi: 4, range: 60.0, ammo: 3, space: 14.0, cost: 5.0 },
         Weapon { name: "Fusion Bomb", kind: .Bomb, level: 1, lo: 5, hi: 20, range: 10.0, ammo: 10, space: 12.0, cost: 4.0 },
         Weapon { name: "Ion Cannon", kind: .Beam, level: 2, lo: 3, hi: 8, range: 22.0, ammo: 0, space: 14.0, cost: 6.0 },
-        Weapon { name: "Hyper-V Rocket", kind: .Missile, level: 2, lo: 7, hi: 7, range: 70.0, ammo: 4, space: 18.0, cost: 7.0 },
+        Weapon { name: "Hyper-V Rocket", kind: .Missile, level: 2, lo: 6, hi: 6, range: 60.0, ammo: 3, space: 20.0, cost: 8.0 },
         Weapon { name: "Neutron Blaster", kind: .Beam, level: 4, lo: 4, hi: 14, range: 24.0, ammo: 0, space: 20.0, cost: 10.0 },
-        Weapon { name: "Merculite Missile", kind: .Missile, level: 4, lo: 12, hi: 12, range: 75.0, ammo: 4, space: 24.0, cost: 11.0 },
+        Weapon { name: "Merculite Missile", kind: .Missile, level: 4, lo: 13, hi: 13, range: 70.0, ammo: 4, space: 24.0, cost: 11.0 },
         Weapon { name: "Fusion Lance", kind: .Beam, level: 5, lo: 6, hi: 18, range: 36.0, ammo: 0, space: 28.0, cost: 14.0 },
         Weapon { name: "Antimatter Torpedo", kind: .Torpedo, level: 6, lo: 32, hi: 32, range: 60.0, ammo: 0, space: 56.0, cost: 28.0 },
         Weapon { name: "Antimatter Bomb", kind: .Bomb, level: 6, lo: 15, hi: 50, range: 10.0, ammo: 10, space: 20.0, cost: 10.0 },
         Weapon { name: "Phasor", kind: .Beam, level: 7, lo: 10, hi: 32, range: 28.0, ammo: 0, space: 32.0, cost: 18.0 },
-        Weapon { name: "Stinger Swarm", kind: .Missile, level: 8, lo: 26, hi: 26, range: 85.0, ammo: 5, space: 36.0, cost: 20.0 },
+        Weapon { name: "Stinger Swarm", kind: .Missile, level: 8, lo: 26, hi: 26, range: 80.0, ammo: 5, space: 36.0, cost: 20.0 },
         Weapon { name: "Rift Disruptor", kind: .Beam, level: 9, lo: 20, hi: 60, range: 34.0, ammo: 0, space: 48.0, cost: 28.0 },
+        Weapon { name: "Interceptor Rockets", kind: .Guard, level: 99, lo: 0, hi: 0, range: 18.0, ammo: 8, space: 7.0, cost: 4.0 },
+        Weapon { name: "Tractor Beam", kind: .Tractor, level: 99, lo: 0, hi: 0, range: 16.0, ammo: 0, space: 24.0, cost: 12.0 },
     ]
 }
 

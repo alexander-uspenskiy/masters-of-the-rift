@@ -80,6 +80,18 @@ priv fn reply(ok: bool, text: str) -> str { std.json.encode(Reply { ok, text: te
     emit(s, mut out)
 }
 
+@export("rift_brief") pub fn rift_brief(h: u64, player: u32, mut out: [u8]) -> u32 {
+    let s = std.hot.with_box<World, str>(h) { w =>
+        if player.to_u64() >= w.game.empires.len() { "null" } else { std.json.encode(brief(w.game, player.to_u64())) }
+    }
+    emit(s, mut out)
+}
+
+/// Mark a seat as left (1) or returned (0); the computer plays an empty chair.
+@export("rift_away") pub fn rift_away(h: u64, player: u32, away: u32) {
+    std.hot.with_box_mut<World, ()>(h) { w => set_away(mut w.game, w.rules, player.to_u64(), away != 0) }
+}
+
 /// Price a design, or ask for an automatic one.
 @export("rift_draft") pub fn rift_draft(h: u64, player: u32, ask: [u8], mut out: [u8]) -> u32 {
     let c: Option<Draft> = (try std.json.decode_bytes<Draft>(ask)).ok()

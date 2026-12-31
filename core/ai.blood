@@ -175,7 +175,7 @@ priv fn place_design(mut g: Game, r: Rules, e: u64, move d: Design, bomber: bool
     let worst = NOWHERE
     let low = 1.0e12
     for k in 0..g.empires[e].designs.len() {
-        if k == other || g.empires[e].designs[k].special != .None { continue }
+        if k == other || (g.empires[e].designs[k].special != .None || (g.empires[e].designs[k].prize && ship_count(g, e, k) > 0)) { continue }
         let v = ship_count(g, e, k).to_f64() * g.empires[e].designs[k].cost
         // Same role is a natural replacement.
         if bombs_on(r, g.empires[e].designs[k]) != bomber { v += 40.0 }
@@ -252,6 +252,7 @@ pub fn split_move(mut g: Game, i: u64, ships: Vec<u64>, dest: u64) {
         return
     }
     let part: Vec<u64> = []
+    let xp = g.fleets[i].xp.clone()
     for k in 0..g.fleets[i].ships.len() {
         let take = if k < ships.len() { std.num.min(ships[k], g.fleets[i].ships[k]) } else { 0 }
         g.fleets[i].ships[k] -= take
@@ -263,7 +264,7 @@ pub fn split_move(mut g: Game, i: u64, ships: Vec<u64>, dest: u64) {
     let at = g.fleets[i].at
     let x = g.fleets[i].x
     let y = g.fleets[i].y
-    g.fleets.push(Fleet { id, owner, x, y, at, dest, ships: move part })
+    g.fleets.push(Fleet { id, owner, x, y, at, dest, ships: move part, xp: move xp })
 }
 
 priv fn think_scouts(mut g: Game, r: Rules, e: u64) {

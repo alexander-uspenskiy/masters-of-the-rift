@@ -231,8 +231,7 @@ pub fn add_ships(mut g: Game, e: u64, star: u64, design: u64, n: u64) {
         }
     }
     if spot is .Some(i) {
-        while g.fleets[i].ships.len() <= design { g.fleets[i].ships.push(0) }
-        g.fleets[i].ships[design] += n
+        join_ships(mut g, i, design, n, 0.0)
         return
     }
     let ships = Vec.filled(design + 1, 0u64)

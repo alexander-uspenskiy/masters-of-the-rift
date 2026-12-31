@@ -68,6 +68,10 @@ pub struct Design {
     attack: i64 = 0
     dodge: i64 = 0
     power: f64 = 0.0
+    /// Ships taken from someone else: they fly, but no yard of ours can build them.
+    prize: bool = false
+    /// Race that built it; NOBODY for our own designs.
+    origin: u64 = 99
 }
 
 @derive(std.Json)
@@ -79,6 +83,8 @@ pub struct Fleet {
     at: u64
     dest: u64
     ships: Vec<u64>
+    /// Average crew experience per design, 0 to 100. Missing entries are recruits.
+    xp: Vec<f64> = []
 }
 
 /// Colonists in transit: reinforcement for a friendly world, invasion for a hostile one.
@@ -121,6 +127,8 @@ pub struct Empire {
     name: str
     human: bool
     alive: bool = true
+    /// A person who has left the table: the computer plays this seat until they return.
+    away: bool = false
     persona: Persona
     goal: Goal
     bank: f64 = 0.0

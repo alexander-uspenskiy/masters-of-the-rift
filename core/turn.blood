@@ -171,6 +171,11 @@ pub fn apply(mut g: Game, r: Rules, e: u64, cmd: Cmd) -> str fails { Refused } {
             g.council = .Some(move c)
         }
         .Defy(_) => {
+            let people: u64 = 0
+            for x in g.empires {
+                if x.human { people += 1 }
+            }
+            if people > 1 { no("In a shared galaxy the Council's word is final.")? }
             if g.phase != .Over || g.victory != "council" || g.winner == e || g.defied { no("There is nothing to defy.")? }
             g.defied = true
             g.phase = .Orders
@@ -197,39 +202,106 @@ pub fn apply(mut g: Game, r: Rules, e: u64, cmd: Cmd) -> str fails { Refused } {
         .EndTurn(turn) => {
             if turn != g.turn { no("That turn has passed.")? }
             g.submitted[e] = true
-            for i in 0..g.empires.len() {
-                if g.empires[i].human && g.empires[i].alive && !g.submitted[i] { return "waiting" }
-            }
-            end_turn(mut g, r)
+            return if carry_on(mut g, r) { "" } else { "waiting" }
         }
         .Round(orders) => {
             let .Some(b) = std.mem.replace(mut g.battle, .None) else { fail Refused { why: "No battle." } }
-            if b.over {
-                close_battle(mut g, r, move b)
-                return ""
-            }
-            for o in orders {
-                if o.stack < b.stacks.len() && b.stacks[o.stack].owner == e {
-                    b.stacks[o.stack].stance = o.stance
-                    b.stacks[o.stack].aim = o.aim
+            let side = side_of(b, e)
+            if side < 2 {
+                for o in orders {
+                    if !b.over && o.stack < b.stacks.len() && b.stacks[o.stack].owner == e {
+                        b.stacks[o.stack].stance = o.stance
+                        b.stacks[o.stack].aim = o.aim
+                    }
                 }
+                b.ready[side] = true
             }
-            fight_round(mut g, r, mut b)
             g.battle = .Some(move b)
+            if side > 1 { no("That is not your battle.")? }
+            return if carry_on(mut g, r) { "" } else { "waiting" }
         }
         .AutoBattle(run) => {
             let .Some(b) = std.mem.replace(mut g.battle, .None) else { fail Refused { why: "No battle." } }
-            if run {
-                for i in 0..b.stacks.len() {
-                    if b.stacks[i].owner == e { b.stacks[i].stance = .Retreat }
+            let side = side_of(b, e)
+            let over = b.over
+            if side < 2 && !over {
+                if run {
+                    for i in 0..b.stacks.len() {
+                        if b.stacks[i].owner == e { b.stacks[i].stance = .Retreat }
+                    }
                 }
+                b.hands_off[side] = true
             }
-            b.auto = true
-            while !b.over { fight_round(mut g, r, mut b) }
             g.battle = .Some(move b)
+            if side > 1 { no("That is not your battle.")? }
+            if over { return "" }
+            return if carry_on(mut g, r) { "" } else { "waiting" }
         }
     }
     ""
+}
+
+/// Is a person at the table for this seat, so that the game must wait for them?
+pub fn at_table(g: Game, e: u64) -> bool { e < g.empires.len() && g.empires[e].human && g.empires[e].alive && !g.empires[e].away }
+
+priv fn side_of(b: Battle, e: u64) -> u64 { if b.sides[0] == e { 0 } else if b.sides[1] == e { 1 } else { 2 } }
+
+/// Seats the game is waiting for right now.
+pub fn waiting_for(g: Game) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if g.phase == .Battle {
+        if g.battle is .Some(b) {
+            for side in 0u64..2 {
+                let e = b.sides[side]
+                if at_table(g, e) && !b.ready[side] && !b.hands_off[side] { out.push(e) }
+            }
+        }
+    } else if g.phase == .Orders {
+        for e in 0..g.empires.len() {
+            if at_table(g, e) && !g.submitted[e] { out.push(e) }
+        }
+    }
+    out
+}
+
+/// Move the game on if everyone it waits for has acted. False means someone has not.
+pub fn carry_on(mut g: Game, r: Rules) -> bool {
+    if g.phase == .Over || waiting_for(g).len() > 0 { return false }
+    if g.phase == .Orders {
+        end_turn(mut g, r)
+        return true
+    }
+    let .Some(b) = std.mem.replace(mut g.battle, .None) else { return false }
+    if b.over {
+        close_battle(mut g, r, move b)
+        return true
+    }
+    let commanded = false
+    for side in 0u64..2 {
+        if at_table(g, b.sides[side]) && !b.hands_off[side] { commanded = true }
+    }
+    b.ready = [false, false]
+    if commanded {
+        fight_round(mut g, r, mut b)
+    } else {
+        while !b.over { fight_round(mut g, r, mut b) }
+    }
+    // Both people see the result before the galaxy moves on.
+    if b.over { b.hands_off = [false, false] }
+    g.battle = .Some(move b)
+    true
+}
+
+/// Someone left the table, or came back. The computer plays for them meanwhile.
+pub fn set_away(mut g: Game, r: Rules, e: u64, away: bool) {
+    if e >= g.empires.len() || !g.empires[e].human { return }
+    g.empires[e].away = away
+    let anyone = false
+    for i in 0..g.empires.len() {
+        if at_table(g, i) { anyone = true }
+    }
+    // With nobody left the galaxy sleeps until someone returns.
+    if away && anyone { let _ = carry_on(mut g, r) }
 }
 
 priv fn close_battle(mut g: Game, r: Rules, move b: Battle) {
@@ -310,10 +382,9 @@ pub fn merge_fleets(mut g: Game) {
             let same = g.fleets[i].owner == g.fleets[j].owner && g.fleets[i].at == g.fleets[j].at && g.fleets[i].at != NOWHERE && g.fleets[i].dest == NOWHERE && g.fleets[j].dest == NOWHERE
             if same {
                 let more = g.fleets[j].ships.clone()
-                for k in 0..more.len() {
-                    while g.fleets[i].ships.len() <= k { g.fleets[i].ships.push(0) }
-                    g.fleets[i].ships[k] += more[k]
-                }
+                let xp: Vec<f64> = []
+                for k in 0..more.len() { xp.push(fleet_xp(g.fleets[j], k)) }
+                for k in 0..more.len() { join_ships(mut g, i, k, more[k], xp[k]) }
                 g.fleets.swap_remove(j) catch { NotFound => return }
             } else {
                 j += 1
@@ -346,7 +417,7 @@ pub fn end_turn(mut g: Game, r: Rules) {
     }
     for e in 0..g.empires.len() {
         if !g.empires[e].alive { continue }
-        if g.empires[e].human { govern(mut g, r, e) } else { ai_turn(mut g, r, e) }
+        if at_table(g, e) { govern(mut g, r, e) } else { ai_turn(mut g, r, e) }
     }
     g.turn += 1
     for e in 0..g.empires.len() {
@@ -459,7 +530,7 @@ pub fn advance(mut g: Game, r: Rules) {
             if !g.empires[a].human && cruel && g.turn % 3 == 0 { siege(mut g, r, star, a) }
             continue
         }
-        let person = g.empires[a].human || (d != NOBODY && g.empires[d].human)
+        let person = at_table(g, a) || at_table(g, d)
         if person {
             g.battle = .Some(move b)
             g.phase = .Battle
@@ -481,13 +552,23 @@ priv fn report(mut g: Game, b: Battle) {
         let slain: u64 = 0
         for s in b.stacks {
             if s.planet { continue }
-            if s.side == side { lost += s.start - s.count } else { slain += s.start - s.count }
+            if s.side == side { lost += s.start - s.count - (if b.winner == side { s.lame } else { 0 }) } else { slain += s.start - s.count }
         }
+        let taken: u64 = 0
+        let stolen: u64 = 0
+        for p in b.prizes {
+            if p.side == side { taken += 1 } else { stolen += 1 }
+        }
+        slain -= std.num.min(taken, slain)
+        lost -= std.num.min(stolen, lost)
+        // Prizes count only for whoever holds the field.
+        let haul = if taken > 0 && b.winner == side { " Our boarders took $taken." } else { "" }
+        let gone = if stolen > 0 && b.winner != side { " They boarded and took $stolen." } else { "" }
         let foe = if b.sides[1 - side] == NOBODY { "the guardians" } else { name_of(g, b.sides[1 - side]) }
         if b.winner == side {
-            tell(mut g, e, "win", "Victory at $at", "We destroyed $slain ships of $foe and lost $lost.", "", b.star, b.sides[1 - side])
+            tell(mut g, e, "win", "Victory at $at", "We destroyed $slain ships of $foe and lost $lost.$haul$gone", "", b.star, b.sides[1 - side])
         } else {
-            tell(mut g, e, "loss", "Driven from $at", "We lost $lost ships to $foe and destroyed $slain.", "", b.star, b.sides[1 - side])
+            tell(mut g, e, "loss", "Driven from $at", "We lost $lost ships to $foe and destroyed $slain.$haul$gone", "", b.star, b.sides[1 - side])
         }
     }
 }
