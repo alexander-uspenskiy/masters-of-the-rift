@@ -2,8 +2,9 @@
 import { core } from './core.js';
 import { store } from './store.js';
 import { $, esc } from './ui.js';
+import { art } from './files.js';
 
-const face = r => `assets/art/portrait_${r.id}.jpg`, CLOCKS = [[0, 'No limit'], [120, '2 minutes'], [300, '5 minutes'], [900, '15 minutes'], [86400, 'A day']];
+const face = r => art('portrait_' + r.id), CLOCKS = [[0, 'No limit'], [120, '2 minutes'], [300, '5 minutes'], [900, '15 minutes'], [86400, 'A day']];
 /** Where rooms live: empty when this copy of the game has no room server, "." for the server that sent the page. */
 const where = () => { const a = document.querySelector('meta[name=rooms]')?.content || ''; return a === '.' ? location.origin.replace(/^http/, 'ws') + '/table' : a; };
 const secret = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');

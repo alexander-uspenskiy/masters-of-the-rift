@@ -7,6 +7,7 @@ import { audio } from './audio.js';
 import { store } from './store.js';
 import { UI, $ } from './ui.js';
 import { Surface } from './surface.js';
+import { keepArt } from './files.js';
 
 const SHOW = new Set(['start', 'contact', 'war', 'peace', 'throne', 'event', 'council', 'tech', 'win', 'loss', 'spy']);
 const game = {
@@ -69,7 +70,7 @@ async function boot() {
   $('#map').addEventListener('click', e => { const b = e.target.closest('.fleet'); if (b) ui.pick({ fleet: +b.dataset.fleet }); }); $('#arena').addEventListener('click', e => { const b = e.target.closest('.stack'); if (b) ui.battlePick(+b.dataset.stack); });
   battle.on.done = b => { ui.battleBar(); if (ui.auto && !b.over) ui.fight(); };
   addEventListener('pagehide', () => { if (game.timer) game.store(); });
-  ui.front(); window.rift = { game, core, ui, battle, galaxy, ground, R }; let last = performance.now(), slow = 0, scale = Math.min(devicePixelRatio, 2);
+  ui.front(); keepArt(core.rules.races.map(r => 'portrait_' + r.id)); window.rift = { game, core, ui, battle, galaxy, ground, R }; let last = performance.now(), slow = 0, scale = Math.min(devicePixelRatio, 2);
   const loop = now => {
     requestAnimationFrame(loop); const dt = Math.min((now - last) / 1000, .1), t = now / 1000; last = now; if (!$('#menu').hidden) return;
     // Step resolution down on machines that cannot keep up.

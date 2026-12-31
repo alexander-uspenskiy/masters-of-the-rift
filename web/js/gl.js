@@ -1,4 +1,5 @@
 // A small WebGL2 renderer: HDR target, bloom, PBR-ish ships, procedural planets, particles, beams.
+import { file } from './files.js';
 export const V = {
   add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]], sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
   mul: (a, k) => [a[0] * k, a[1] * k, a[2] * k], dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
@@ -202,13 +203,13 @@ export class Renderer {
     return { vao, n: ix.length };
   }
   async loadTexture(name, url) {
-    const gl = this.gl, img = await createImageBitmap(await (await fetch(url)).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    const gl = this.gl, img = await createImageBitmap(await file(url), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
     const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img); gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); this.tex[name] = t;
   }
   async loadMesh(name, url) {
     if (this.mesh[name]) return this.mesh[name];
-    const b = await (await fetch(url)).arrayBuffer(), d = new DataView(b);
+    const b = await (await file(url)).arrayBuffer(), d = new DataView(b);
     if (d.getUint32(0) !== 0x4d524d31) throw new Error('bad mesh ' + name);
     const nv = d.getUint32(4, true), ni = d.getUint32(8, true), nj = d.getUint32(12, true), gl = this.gl, vao = gl.createVertexArray();
     gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(b, 16, nv * 32), gl.STATIC_DRAW);

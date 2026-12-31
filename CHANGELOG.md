@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 (2026-12-30)
+
+- Fixed broken pictures, such as the one in the vote for Emperor, in a game that was left open while a new version was released. The game now keeps its pictures, textures and models in memory from the start.
+- If a picture cannot be loaded, the message is shown without it.
+
 ## 0.3.0 (2026-12-30)
 
 - Planet surfaces: select a world and press "View the surface". The city, factories, shipyard, labs and missile silos follow the colony's real numbers, and each race builds in its own way. Terraforming brings grass, trees and water; pollution brings smog.

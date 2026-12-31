@@ -7,6 +7,7 @@ import { Renderer, M, V, hex } from './gl.js';
 import { RANKS } from './battle.js';
 import { matters, hurdles } from './advisor.js';
 
+import { art as pic } from './files.js';
 export const $ = s => document.querySelector(s);
 export const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const NONE = 99, SPACE = 999, fmt = n => n >= 10000 ? (n / 1000).toFixed(0) + 'k' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : n >= 100 || Number.isInteger(n) ? Math.round(n).toString() : n.toFixed(1);
@@ -14,7 +15,7 @@ const FIELDS = ['Computers', 'Construction', 'Force fields', 'Planetology', 'Pro
 const POLICY = [[1, 'Balanced'], [2, 'Industry'], [3, 'Research'], [4, 'Shipyard'], [5, 'Defence']];
 const MOOD = m => m < -60 ? 'Hateful' : m < -25 ? 'Hostile' : m < 5 ? 'Wary' : m < 30 ? 'Cordial' : m < 60 ? 'Friendly' : 'Devoted';
 const TREATY = { Unmet: 'No contact', War: 'At war', Peace: 'No treaty', Pact: 'Non-aggression pact', Alliance: 'Alliance' };
-const face = r => `assets/art/portrait_${r.id}.jpg`;
+const face = r => pic('portrait_' + r.id);
 
 export class UI {
   constructor(game) { this.g = game; this.sel = null; this.screen = null; this.split = []; this.mode = null; this.talk = {}; this.draft = null; this.slot = 0; this.cards = []; this.setup = { race: 0, level: 2, rivals: 3, stars: 36 }; this.rooms = new Rooms(this); this.listen(); }
@@ -264,7 +265,7 @@ export class UI {
 
   // ---- cards: news, council, endings ----------------------------------------
   announce(list) { this.cards = list; this.nextCard(); }
-  card(html, art) { this.screen = 'card'; const m = $('#modal'); m.hidden = false; m.style.zIndex = ''; m.innerHTML = `<div class="sheet card ${art ? '' : 'bare'}">${art ? `<img src="assets/art/${art}.jpg" alt="">` : ''}<div class="body">${html}</div></div>`; m.querySelector('.primary')?.focus(); }
+  card(html, art) { this.screen = 'card'; const m = $('#modal'); m.hidden = false; m.style.zIndex = ''; m.innerHTML = `<div class="sheet card ${art ? '' : 'bare'}">${art ? `<img src="${pic(art)}" alt="">` : ''}<div class="body">${html}</div></div>`; m.querySelector('.primary')?.focus(); }
   nextCard() {
     const n = this.cards.shift(); if (!n) { this.close(); return; } if (n.title === 'The Council convenes' && this.v.council) return this.council();
     const snd = { contact: 'fanfare_contact', war: 'alert_war', tech: 'research_done', colony: 'colony_founded', throne: 'fanfare_contact', event: 'ui_open', council: 'fanfare_contact' }[n.kind]; if (snd) audio.play(snd, { gain: .7 });
