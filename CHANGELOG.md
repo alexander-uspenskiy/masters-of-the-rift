@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 (2026-12-30)
+
+- Security: a doctored save file could run code in the player's browser through the name of a star or a ship design. Names are now always shown as plain text.
+
 ## 0.2.0 (2026-12-30)
 
 - Orchestral music: a slow, triumphant theme on the title screen and the galaxy map, an uneasy one when we face another race, and a driving one in battle.
@@ -13,4 +17,4 @@
 
 ## 0.1.0 (2026-12-30)
 
-- First release on itch.io.
+- First public release.

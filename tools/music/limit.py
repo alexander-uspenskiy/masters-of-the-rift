@@ -1,4 +1,4 @@
-"""A limiter for bass-heavy sound, shared by master.py, effects.py and the trailer.
+"""A limiter for bass-heavy sound, used by effects.py.
 
 A fast limiter turns the level down and up inside one wave of deep bass (20 ms or longer), and that is heard as crackle.
 This one sees a peak coming, eases down over 60 ms and comes back over about half a second, so the shape of the wave is kept.

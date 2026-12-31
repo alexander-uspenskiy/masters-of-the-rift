@@ -2,7 +2,7 @@
 
   cd ../ACE-Step-1.5 && ACESTEP_LM_BACKEND=mlx uv run python ../MoR/tools/music/compose.py <out dir> [takes] [piece ...]
 
-Writes <out>/<piece>_<take>.wav. All pieces stay around D so that they can follow one another in the trailer.
+Writes <out>/<piece>_<take>.wav. All pieces stay around D so that they can follow one another.
 """
 import os, sys, time
 

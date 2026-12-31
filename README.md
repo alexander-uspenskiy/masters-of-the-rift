@@ -6,19 +6,19 @@ The whole simulation (rules, computer players, battles) is written in **[Blood](
 
 **[▶ Play it free in your browser](https://1antares.itch.io/masters-of-the-rift)** · **[Watch the trailer](https://youtu.be/1btha4Uw8t8)** · [Architecture](#architecture) · [How Blood is used](#how-blood-is-used)
 
-[![Watch the trailer on YouTube](release/trailer-thumbnail.jpg)](https://youtu.be/1btha4Uw8t8)
+[![Watch the trailer on YouTube](docs/images/trailer.jpg)](https://youtu.be/1btha4Uw8t8)
 
 ## The game
 
 The Architects are gone. Their Throneworld, Aeon, waits at the heart of the Rift behind a guardian that still follows its last order. Four races want what they left.
 
-![A Vrakh fleet opens fire](release/screenshots/battle.jpg)
+![A Vrakh fleet opens fire](docs/images/battle.jpg)
 
 | | |
 |---|---|
-| ![The galaxy map](release/screenshots/map.jpg) **The galaxy.** 24 to 50 stars, generated from a seed and fair to every homeworld | ![Choosing a race](release/screenshots/races.jpg) **Four races.** Terran diplomats, Vrakh warriors, Syllith builders, Aethari scholars |
-| ![The shipyard](release/screenshots/yard.jpg) **The shipyard.** Four hulls and 13 weapons; you design the ships | ![Diplomacy](release/screenshots/diplomacy.jpg) **Diplomacy.** Treaties, trade, technology swaps, spies, and leaders with their own goals |
-| ![A fleet battle](release/screenshots/battle2.jpg) **Battles.** Give orders each round and watch the fleets carry them out | ![The title screen](release/screenshots/title.jpg) **Five difficulty levels.** On the middle one, neither side has a hidden bonus |
+| ![The galaxy map](docs/images/map.jpg) **The galaxy.** 24 to 50 stars, generated from a seed and fair to every homeworld | ![Choosing a race](docs/images/races.jpg) **Four races.** Terran diplomats, Vrakh warriors, Syllith builders, Aethari scholars |
+| ![The shipyard](docs/images/yard.jpg) **The shipyard.** Four hulls and 13 weapons; you design the ships | ![Diplomacy](docs/images/diplomacy.jpg) **Diplomacy.** Treaties, trade, technology swaps, spies, and leaders with their own goals |
+| ![A fleet battle](docs/images/battle2.jpg) **Battles.** Give orders each round and watch the fleets carry them out | ![The title screen](docs/images/title.jpg) **Five difficulty levels.** On the middle one, neither side has a hidden bonus |
 
 - **73 technologies in six fields.** Each empire can only discover part of them, so trading and stealing matter.
 - **Five spending channels per colony** (ships, defence, industry, ecology, research), not building queues, so a large empire stays quick to run.
@@ -206,9 +206,6 @@ Then open http://localhost:8321. The compiled core is in the repository, so ther
 | `node tools/playtest.mjs 24 2 1` | Scripted human player: games, level, first seed |
 | `node tools/saves.mjs` | Save files: exact restore, damaged ones refused |
 | `node tools/twoseat.mjs` | Two human seats, and a replay that must end identically |
-| `tools/package.sh` | Zip for itch.io, checked against its limits |
-
-To release: raise the version in `web/index.html` (the title screen shows it), add it to [CHANGELOG.md](CHANGELOG.md), then run `tools/package.sh`.
 
 In the latest balance run of 600 computer-only games, the four races won between 21.5% and 28.8% each. The numbers and method are in the [design notes](docs/DESIGN.md).
 
@@ -218,7 +215,6 @@ In the latest balance run of 600 computer-only games, the four races won between
     blender -b -P tools/blender/ships.py --                                                  # 26 models
     blender -b -P tools/blender/art.py --                                                    # portraits, event art
     # music: tools/music/compose.py (ACE-Step 1.5), then master.py, loop.py and stings.sh; weapons and explosions: tools/music/effects.py
-    # trailer: tools/trailer/shots.py and capture.mjs for the frames, then build.py
 
 ## What comes next
 

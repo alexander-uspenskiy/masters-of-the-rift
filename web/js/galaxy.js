@@ -1,5 +1,6 @@
 // The star map: glowing stars, living borders, fleets in flight.
 import { V, M, hex } from './gl.js';
+import { esc } from './ui.js';
 export const HUES = [[.55, .7, 1], [.8, .9, 1], [1, .96, .82], [1, .85, .5], [1, .62, .3], [1, .38, .22]];
 const NONE = 99, SPACE = 999;
 
@@ -19,7 +20,7 @@ export class Galaxy {
     }
     v.stars.forEach((s, i) => {
       const d = this.labels[i], own = s.owner !== NONE, tag = s.mine ? Math.round(s.pop) : own && s.live ? Math.round(s.pop) : '';
-      d.innerHTML = `<b>${s.known || own || s.throne ? s.name : '·'}</b>${tag !== '' ? `<i>${tag}</i>` : ''}${s.guard ? '<em>☠</em>' : ''}${s.can_settle && s.reach <= v.fuel ? '<u>◆</u>' : ''}`;
+      d.innerHTML = `<b>${s.known || own || s.throne ? esc(s.name) : '·'}</b>${tag !== '' ? `<i>${tag}</i>` : ''}${s.guard ? '<em>☠</em>' : ''}${s.can_settle && s.reach <= v.fuel ? '<u>◆</u>' : ''}`;
       d.style.color = own ? colors[s.owner] : ''; d.classList.toggle('dim', !s.known && !own);
     });
     const live = new Set();

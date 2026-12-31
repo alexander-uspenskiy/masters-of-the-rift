@@ -3,5 +3,4 @@ build/
 __pycache__/
 *.blend1
 .b2-link-*
-release/*.zip
-release/*.mp4
+/release/

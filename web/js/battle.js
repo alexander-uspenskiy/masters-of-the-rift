@@ -2,6 +2,7 @@
 import { V, M, hex } from './gl.js';
 import { HUES } from './galaxy.js';
 import { audio } from './audio.js';
+import { esc } from './ui.js';
 
 const S = 1.55, CAP = [18, 11, 7, 4], GAP = [2.1, 3.6, 6.2, 10.5], SIZE = [2.3, 2, 1.65, 1.35];
 const world = (x, y) => [(x - 50) * S, 0, (y - 30) * S];
@@ -42,7 +43,7 @@ export class BattleScene {
   }
   label(o) {
     const hp = clamp(o.count ? ((o.count - 1) * o.hp + o.top) / (o.start * o.hp || 1) : 0, 0, 1);
-    o.el.innerHTML = `<b>${o.name}</b><i>${o.planet ? o.count + (o.count === 1 ? ' base' : ' bases') : o.start > 1 || o.owner !== 99 ? '×' + o.count : Math.ceil(o.top)}</i><s><u style="width:${(hp * 100).toFixed(0)}%"></u></s>`;
+    o.el.innerHTML = `<b>${esc(o.name)}</b><i>${o.planet ? o.count + (o.count === 1 ? ' base' : ' bases') : o.start > 1 || o.owner !== 99 ? '×' + o.count : Math.ceil(o.top)}</i><s><u style="width:${(hp * 100).toFixed(0)}%"></u></s>`;
   }
   at(t, f) { this.queue.push({ t: this.clock + t, f }); }
   pan(p) { return clamp(p[0] / 80, -1, 1); }
