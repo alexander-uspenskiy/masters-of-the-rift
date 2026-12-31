@@ -60,6 +60,10 @@ pub struct FleetView {
     eta: u64
     warp: u64
     armed: bool
+    /// Own fleets: crew experience per design.
+    xp: Vec<f64> = []
+    /// Best crew rank aboard.
+    rank: u64 = 0
 }
 
 @derive(Copy, std.Json)
@@ -71,6 +75,7 @@ pub struct EmpireView {
     name: str
     alive: bool
     human: bool
+    away: bool = false
     met: bool
     treaty: Treaty = Treaty.Unmet
     mood: i64 = 0
@@ -108,8 +113,12 @@ pub struct View {
     empires: Vec<EmpireView>
     fields: Vec<FieldView>
     known: Vec<bool>
+    /// Technologies our own scientists can ever discover.
+    tree: Vec<bool>
     lv: Vec<u64>
     designs: Vec<Design>
+    /// Which weapons we can mount.
+    arms: Vec<bool>
     counts: Vec<u64>
     bank: f64
     tax: u64
@@ -129,6 +138,8 @@ pub struct View {
     winner: u64
     victory: str
     defied: bool
+    /// Seats the game is waiting for.
+    waiting: Vec<u64>
 }
 
 priv fn turns_to(d: f64, warp: u64) -> u64 { std.num.max(std.f64.ceil(d / pace(warp) - 0.0001).to_u64(), 1) }
@@ -182,7 +193,12 @@ pub fn view(g: Game, r: Rules, e: u64) -> View {
         let eta: u64 = if f.dest == NOWHERE { 0 } else { turns_to(dist(f.x, f.y, g.stars[f.dest].x, g.stars[f.dest].y), warp) }
         let ships = if mine { f.ships.clone() } else { by_hull(g, f) }
         let power = fleet_value(g, f.owner, f.ships)
-        fleets.push(FleetView { id: f.id, owner: f.owner, x: f.x, y: f.y, at: f.at, dest: f.dest, ships: move ships, power, eta, warp, armed: power > 0.0 })
+        let rank: u64 = 0
+        for k in 0..f.ships.len() {
+            if f.ships[k] > 0 { rank = std.num.max(rank, rank_of(fleet_xp(f, k))) }
+        }
+        let xp: Vec<f64> = if mine { f.xp.clone() } else { [] }
+        fleets.push(FleetView { id: f.id, owner: f.owner, x: f.x, y: f.y, at: f.at, dest: f.dest, ships: move ships, power, eta, warp, armed: power > 0.0, xp: move xp, rank })
     }
     let convoys: Vec<ConvoyView> = []
     for c in g.convoys {
@@ -204,6 +220,8 @@ pub fn view(g: Game, r: Rules, e: u64) -> View {
     }
     let counts: Vec<u64> = []
     for k in 0..me.designs.len() { counts.push(ship_count(g, e, k)) }
+    let arms: Vec<bool> = []
+    for w in 0..r.weapons.len() { arms.push(knows_weapon(g, r, e, w)) }
     let news: Vec<News> = []
     for n in g.news {
         if n.to == e { news.push(n.clone()) }
@@ -214,17 +232,47 @@ pub fn view(g: Game, r: Rules, e: u64) -> View {
     }
     let battle: Option<Battle> = .None
     if g.battle is .Some(b) {
-        if b.sides.contains(e) { battle = .Some(b.clone()) }
+        if b.sides.contains(e) {
+            let seen = b.clone()
+            // The other side's orders stay secret until the round is fought.
+            for i in 0..seen.stacks.len() {
+                if seen.stacks[i].owner != e && seen.stacks[i].owner != NOBODY && at_table(g, seen.stacks[i].owner) {
+                    seen.stacks[i].stance = .Engage
+                    seen.stacks[i].aim = NOWHERE
+                }
+            }
+            battle = .Some(move seen)
+        }
+    }
+    let council = g.council.clone()
+    if council is .Some(c) {
+        // A ballot is secret until it is counted.
+        let mine = Vec.filled(c.votes.len(), NOBODY)
+        mine[e] = c.votes[e]
+        council = .Some(Council { a: c.a, b: c.b, votes: move mine, weight: c.weight.clone() })
     }
     View {
         turn: g.turn, me: e, level: g.level, phase: g.phase, width: g.width, height: g.height,
         stars: move stars, fleets: move fleets, convoys: move convoys, empires: move empires, fields: move fields,
-        known: me.known.clone(), lv: me.lv.clone(), designs: me.designs.clone(), counts: move counts,
+        known: me.known.clone(), tree: me.tree.clone(), lv: me.lv.clone(), designs: me.designs.clone(), arms: move arms, counts: move counts,
         bank: me.bank, tax: me.tax, security: me.security, output: me.output, rp: me.rp, upkeep: me.upkeep, trade: me.trade,
-        keep: keep(g, e), fuel: fuel(g, e), news: move news, proposals: move proposals, council: g.council.clone(),
+        keep: keep(g, e), fuel: fuel(g, e), news: move news, proposals: move proposals, council: move council,
         majority: majority(g), next_council: g.next_council, battle: move battle, winner: g.winner,
-        victory: g.victory.clone(), defied: g.defied,
+        victory: g.victory.clone(), defied: g.defied, waiting: waiting_for(g),
     }
+}
+
+/// A stand-in game for pricing designs on a player's own machine: their technology, and nobody's secrets.
+pub fn brief(g: Game, e: u64) -> Game {
+    let out = Game { seed: 0, level: g.level, width: 1.0, height: 1.0, stars: [], empires: [], fleets: [], bonds: [] }
+    for i in 0..4 { out.stars.push(Star { name: "", x: 0.0, y: 0.0, hue: 3, biome: 10, size: 0.0, rich: 1.0, relic: 1.0 }) }
+    for i in 0..g.empires.len() {
+        let mine = g.empires[e].clone()
+        mine.explored = []
+        mine.seen = []
+        out.empires.push(move mine)
+    }
+    out
 }
 
 priv fn by_hull(g: Game, f: Fleet) -> Vec<u64> {
@@ -237,7 +285,7 @@ priv fn empire_view(g: Game, e: u64, o: u64, over: bool) -> EmpireView {
     let x = g.empires[o]
     let t = treaty(g, e, o)
     let met = o == e || t != .Unmet || over
-    let v = EmpireView { race: x.race, name: if met { x.name.clone() } else { "Unknown" }, alive: x.alive, human: x.human, met }
+    let v = EmpireView { race: x.race, name: if met { x.name.clone() } else { "Unknown" }, alive: x.alive, human: x.human, away: x.away, met }
     if !met { return v }
     v.treaty = t
     v.persona = .Some(x.persona)

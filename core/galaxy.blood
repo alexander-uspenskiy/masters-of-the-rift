@@ -11,6 +11,8 @@ pub struct Setup {
     stars: u64 = 36
     /// Seats played by people; empty means only `race`.
     humans: Vec<u64> = []
+    /// Races in seat order for a shared game, 2..4 of them; empty means `race` and the next ones round.
+    seats: Vec<u64> = []
     /// Every seat played by the computer (balance runs).
     all_ai: bool = false
 }
@@ -60,8 +62,12 @@ pub fn new_game(r: Rules, s: Setup) -> Game {
         stars: [], empires: [], fleets: [], bonds: [],
     }
     // The human's race takes a random corner; the rest fill in.
-    let seats: Vec<u64> = [s.race % 4]
-    let next = s.race + 1
+    let seats: Vec<u64> = []
+    for race in s.seats {
+        if seats.len() < n && !seats.contains(race % 4) { seats.push(race % 4) }
+    }
+    if seats.len() == 0 { seats.push(s.race % 4) }
+    let next = seats[0] + 1
     while seats.len() < n {
         if !seats.contains(next % 4) { seats.push(next % 4) }
         next += 1
@@ -81,7 +87,7 @@ pub fn new_game(r: Rules, s: Setup) -> Game {
         home.fac = 30.0
         home.founded = 1
         g.stars.push(move home)
-        let human = !s.all_ai && (e == 0 || s.humans.contains(race))
+        let human = !s.all_ai && ((e == 0 && s.seats.len() == 0) || s.humans.contains(race))
         g.empires.push(new_empire(mut g, r, race, human))
     }
     // The Throneworld in the centre, guarded by the Warden.

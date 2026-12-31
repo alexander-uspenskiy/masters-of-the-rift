@@ -199,3 +199,176 @@ test "council thresholds fall with time but never below a majority" {
     g.turn = 400
     assert majority(g) == 51
 }
+
+test "a shared galaxy waits for everyone, and the computer fills an empty chair" {
+    let r = Rules.new()
+    let g = new_game(r, Setup { seed: 21, seats: [2, 0, 3], humans: [2, 3], rivals: 2 })
+    assert g.empires.len() == 3
+    assert g.empires[0].race == 2 && g.empires[0].human
+    assert g.empires[1].race == 0 && !g.empires[1].human
+    assert g.empires[2].race == 3 && g.empires[2].human
+    assert waiting_for(g) == [0u64, 2]
+    let first = apply(mut g, r, 0, .EndTurn(1))?
+    assert first == "waiting" && g.turn == 1
+    assert waiting_for(g) == [2u64]
+    set_away(mut g, r, 2, true)
+    assert g.turn == 2
+    coast(mut g, r, 30)
+    assert g.turn >= 32 || g.phase == .Over
+    set_away(mut g, r, 2, false)
+    if g.phase == .Orders { assert waiting_for(g).contains(2) }
+}
+
+test "two commanders each give orders before a round is fought" {
+    let r = Rules.new()
+    let g = new_game(r, Setup { seed: 5, seats: [0, 1], humans: [0, 1], rivals: 1 })
+    let b = muster(g, r, 1, 0, 1)
+    // Meet over the second home, with the first empire's whole fleet.
+    for i in 0..g.fleets.len() {
+        if g.fleets[i].owner == 0 { g.fleets[i].at = 1 }
+    }
+    b = muster(g, r, 1, 0, 1)
+    g.battle = .Some(move b)
+    g.phase = .Battle
+    assert waiting_for(g) == [0u64, 1]
+    assert apply(mut g, r, 0, .Round([]))? == "waiting"
+    if g.battle is .Some(x) { assert x.round == 0 }
+    assert apply(mut g, r, 1, .AutoBattle(false))? == ""
+    if g.battle is .Some(x) { assert x.round == 1 }
+    let guard: u64 = 0
+    while g.phase == .Battle && guard < 200 {
+        guard += 1
+        let who = waiting_for(g)
+        assert who.len() > 0
+        apply(mut g, r, who[0], .Round([]))?
+    }
+    assert g.phase != .Battle
+}
+
+/// Two empires' fleets alone in deep space, with every tech up to `tier`.
+priv fn arena(r: Rules, seed: u64, tier: u64) -> Game {
+    let g = new_game(r, Setup { seed, seats: [0, 1], humans: [0, 1], rivals: 1 })
+    for e in 0u64..2 {
+        for t in 0..r.techs.len() {
+            if r.techs[t].level <= tier { learn(mut g, r, e, t) }
+        }
+    }
+    g.fleets = []
+    g
+}
+
+priv fn mount(mut g: Game, r: Rules, e: u64, hull: u64, weapons: Vec<WSlot>) {
+    let d = finish_design(g, r, e, Design { name: "Test", hull, armor: 1, weapons: weapons.clone() })
+    g.empires[e].designs = [move d]
+}
+
+test "interceptors stop missiles, and only when missiles come" (seed: u64) {
+    let r = Rules.new()
+    let saved: Vec<f64> = []
+    for guard in [0u64, 8] {
+        let g = arena(r, seed, 2)
+        mount(mut g, r, 0, 1, [WSlot { w: 1, n: 6 }])
+        mount(mut g, r, 1, 1, [WSlot { w: 0, n: 4 }, WSlot { w: GUARD, n: guard }])
+        add_ships(mut g, 0, 5, 0, 12)
+        add_ships(mut g, 1, 5, 0, 12)
+        let b = muster(g, r, 5, 0, 1)
+        let stopped: u64 = 0
+        for _ in 0..5 {
+            fight_round(mut g, r, mut b)
+            for x in b.beats {
+                if x.act == .Guard { stopped += x.hits }
+            }
+        }
+        assert (stopped > 0) == (guard > 0)
+        saved.push((b.stacks[1].count * 100).to_f64() + b.stacks[1].top)
+    }
+    assert saved[1] > saved[0]
+}
+
+test "boarders take ships, and the prize joins the victor's fleet" {
+    let r = Rules.new()
+    let taken: u64 = 0
+    let learned: u64 = 0
+    for seed in 1u64..25 {
+        let g = arena(r, seed, 3)
+        // The victims know more than the boarders do.
+        for t in 0..r.techs.len() {
+            if r.techs[t].level <= 5 { learn(mut g, r, 1, t) }
+        }
+        mount(mut g, r, 0, 1, [WSlot { w: 3, n: 4 }, WSlot { w: TRACTOR, n: 3 }])
+        let far = auto_design(g, r, 1, .Warship, 2, 0)
+        g.empires[1].designs = [move far]
+        add_ships(mut g, 0, 5, 0, 60)
+        add_ships(mut g, 1, 5, 0, 2)
+        let known: u64 = 0
+        for k in g.empires[0].known {
+            if k { known += 1 }
+        }
+        let b = muster(g, r, 5, 0, 1)
+        b.stacks[0].stance = .Board
+        while !b.over { fight_round(mut g, r, mut b) }
+        let won: u64 = if b.winner == 0 { b.prizes.len() } else { 0 }
+        settle(mut g, r, b)
+        let have: u64 = 0
+        for k in 0..g.empires[0].designs.len() {
+            if g.empires[0].designs[k].prize {
+                have += ship_count(g, 0, k)
+                assert !g.empires[0].designs[k].active
+                assert k >= MAX_DESIGNS
+            }
+        }
+        assert have == won
+        assert ship_count(g, 1, 0) + won <= 2
+        taken += won
+        let after: u64 = 0
+        for k in g.empires[0].known {
+            if k { after += 1 }
+        }
+        // Never more than one technology from one battle.
+        assert after <= known + 1
+        learned += after - known
+    }
+    assert taken > 10
+    assert learned > 2
+}
+
+test "crews learn from hard fights, and recruits dilute them" {
+    let r = Rules.new()
+    let g = arena(r, 4, 2)
+    add_ships(mut g, 0, 5, 1, 10)
+    set_xp(mut g, 0, 1, 60.0)
+    assert rank_of(fleet_xp(g.fleets[0], 1)) == 2
+    add_ships(mut g, 0, 5, 1, 20)
+    assert fleet_xp(g.fleets[0], 1) == 20.0
+    // Splitting a fleet keeps its crews.
+    split_move(mut g, 0, [0, 5], 3)
+    assert fleet_xp(g.fleets[1], 1) == 20.0
+    let b = muster(g, r, 5, 0, NOBODY)
+    assert b.stacks[0].rank == 1
+}
+
+test "ships from behind strike where shields are thin" {
+    let r = Rules.new()
+    let front: u64 = 0
+    let back: u64 = 0
+    for seed in 1u64..30 {
+        for rear in [false, true] {
+            let g = arena(r, seed, 5)
+            mount(mut g, r, 0, 1, [WSlot { w: 3, n: 5 }])
+            g.empires[1].designs = [finish_design(g, r, 1, Design { name: "Wall", hull: 3, armor: 1, shield: 4 })]
+            add_ships(mut g, 0, 5, 0, 10)
+            add_ships(mut g, 1, 5, 0, 1)
+            let b = muster(g, r, 5, 0, 1)
+            b.stacks[1].armed = false
+            b.stacks[1].stance = .Standoff
+            b.stacks[1].speed = 0.0
+            b.stacks[0].x = if rear { 92.0 } else { 68.0 }
+            b.stacks[0].y = b.stacks[1].y
+            fight_round(mut g, r, mut b)
+            for x in b.beats {
+                if x.act == .Fire { if rear { back += x.dmg.to_u64() } else { front += x.dmg.to_u64() } }
+            }
+        }
+    }
+    assert back > front * 3 / 2
+}

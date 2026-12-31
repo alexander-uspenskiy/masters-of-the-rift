@@ -21,7 +21,7 @@ export const M = {
 };
 export const hex = (h, k = 1) => [1, 3, 5].map(i => (parseInt(h.slice(i, i + 2), 16) / 255) ** 2.2 * k);
 
-const NOISE = `
+export const NOISE = `
 float h31(vec3 p){p=fract(p*vec3(.1031,.11369,.13787));p+=dot(p,p.yzx+19.19);return fract((p.x+p.y)*p.z);}
 float vn(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*f*(f*(f*6.-15.)+10.);
  return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
@@ -94,7 +94,7 @@ const SRC = {
   `in vec2 u;in vec4 C;flat in float f;out vec4 o;uniform sampler2D S;void main(){float d=length(u);
   if(f<15.5){vec2 g=vec2(mod(f,4.),floor(f/4.));vec4 t=texture(S,(g+u*.48+.5)/4.);float a=t.a;o=vec4(C.rgb*t.rgb*a,a*C.a);}
   else if(f<16.5){float g=max(0.,1.-d);o=vec4(C.rgb*(g*g*g+pow(g,9.)*2.),0.);}
-  else if(f<17.5){float g=smoothstep(.16,0.,abs(d-.8))*(.4+.6*smoothstep(.2,.8,d));o=vec4(C.rgb*g,0.);}
+  else if(f<17.5){float g=smoothstep(.085,.02,abs(d-.8));o=vec4(C.rgb*g,0.);}
   else if(f<18.5){float g=max(0.,1.-d);float k=pow(g,5.)*1.6+max(0.,.02/(abs(u.x)*7.+.02)*pow(max(0.,1.-abs(u.y)),6.)-.08)*.5+max(0.,.02/(abs(u.y)*7.+.02)*pow(max(0.,1.-abs(u.x)),6.)-.08)*.5;
    float core=smoothstep(.17,.10,d);o=vec4(C.rgb*k+mix(C.rgb,vec3(1.),.75)*core*2.2,0.);}
   else {float s=d*9.-atan(u.y,u.x)*2.;float g=max(0.,1.-d);o=vec4(C.rgb*(g*g*(.5+.5*sin(s))+smoothstep(.1,0.,abs(d-.24))*3.),smoothstep(.24,.2,d));}
@@ -114,7 +114,7 @@ const SRC = {
   float a=0.,b=0.;int m=0;for(int k=0;k<4;k++){if(f[k]>a){b=a;a=f[k];m=k;}else if(f[k]>b)b=f[k];}
   vec3 c=vec3(0);float v=a-b*.98;float in_=smoothstep(.30,.36,v);float fw=fwidth(v)*1.6;float line=smoothstep(fw,0.,abs(v-.33));
   vec3 T=K[m];float hatch=.6+.4*step(.5,fract((w.x+w.y)*2.));c+=T*in_*.045*hatch+T*line*.75*step(.3,a);
-  vec2 g=abs(fract(w/2.-.5)-.5)/fwidth(w/2.);c+=vec3(.05,.07,.12)*(1.-min(min(g.x,g.y),1.))*.35;
+  vec2 g=abs(fract(w/2.-.5)-.5)/fwidth(w/2.);c+=vec3(.05,.07,.12)*(1.-min(min(g.x,g.y),1.))*.16;
   if(fuel>0.){float q=abs(near-fuel);float l=smoothstep(fwidth(near)*1.6,0.,q)*step(.4,fract(atan(w.y-pick.y,w.x-pick.x)*14.));c+=vec3(.9,.75,.4)*l*.6;c*=near>fuel?.55:1.;}
   o=vec4(c,0.);}`],
   down: [null, `in vec2 u;out vec4 o;uniform sampler2D T;uniform vec2 px;uniform float cut;void main(){vec2 v=u*.5+.5;vec3 c=texture(T,v).rgb*.25;
@@ -122,7 +122,7 @@ const SRC = {
   c+=(texture(T,v+px*vec2(2,0)).rgb+texture(T,v-px*vec2(2,0)).rgb+texture(T,v+px*vec2(0,2)).rgb+texture(T,v-px*vec2(0,2)).rgb)*.0625;
   if(cut>0.){float l=max(c.r,max(c.g,c.b));c*=max(l-cut,0.)/max(l,1e-4);c=min(c,vec3(40.));}o=vec4(c,1);}`],
   up: [null, `in vec2 u;out vec4 o;uniform sampler2D T;uniform vec2 px;void main(){vec2 v=u*.5+.5;vec3 c=vec3(0);for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++)c+=texture(T,v+px*vec2(i,j)).rgb*float((2-abs(i))*(2-abs(j)));o=vec4(c/16.,1);}`],
-  final: [null, `in vec2 u;out vec4 o;uniform sampler2D T,B;uniform float time,bloom,expo,fade,warp;void main(){vec2 v=u*.5+.5,d=u*(.0012+warp*.02)*dot(u,u);
+  final: [null, `in vec2 u;out vec4 o;uniform sampler2D T,B;uniform float time,bloom,expo,fade,warp,fringe;void main(){vec2 v=u*.5+.5,d=u*(.0012*fringe+warp*.02)*dot(u,u);
   vec3 c=vec3(texture(T,v+d).r,texture(T,v).g,texture(T,v-d).b)+texture(B,v).rgb*bloom;c*=expo;c=c*(2.51*c+.03)/(c*(2.43*c+.59)+.14);c=pow(clamp(c,0.,1.),vec3(1./2.2));
   c*=1.-.32*pow(dot(u,u)*.5,1.6);float g=fract(sin(dot(gl_FragCoord.xy+time,vec2(12.98,78.23)))*43758.5);o=vec4((c+(g-.5)*.018)*fade,1);}`],
 };
@@ -138,7 +138,7 @@ export class Renderer {
     gl.getExtension('OES_texture_float_linear');
     this.P = {}; this.mesh = {}; this.tex = {}; this.size = [0, 0]; this.time = 0;
     const want = lite ? ['sky', 'ship', 'planet', 'sprite'] : Object.keys(SRC);
-    for (const k of want) this.P[k] = this.program(k, SRC[k][0] || SRC.sky[0], SRC[k][1]);
+    for (const k of want) this.add(k, ...SRC[k]);
     this.empty = gl.createVertexArray();
     this.sphere = this.makeSphere(96, 64);
     this.quad = gl.createBuffer();
@@ -148,8 +148,10 @@ export class Renderer {
     this.sprites = this.instances(10, 9000, [[1, 4], [2, 4], [3, 2]]);
     this.beams = this.instances(12, 3000, [[1, 4], [2, 4], [3, 4]]);
     this.sun = V.norm([-.5, .55, .45]); this.sunC = [1.25, 1.12, 1]; this.amb = [.16, .2, .32];
-    this.expo = 1; this.bloom = .75; this.fade = 1; this.warp = 0; this.skyGain = .8;
+    this.expo = 1; this.bloom = .75; this.fade = 1; this.warp = 0; this.fringe = 1; this.skyGain = .8;
   }
+  /** Without a vertex shader, the program covers the screen. */
+  add(name, vs, fs) { this.P[name] = this.program(name, vs || SRC.sky[0], fs); }
   program(name, vs, fs) {
     const gl = this.gl, p = gl.createProgram();
     for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
@@ -175,6 +177,7 @@ export class Renderer {
       if (t === gl.FLOAT) gl.uniform1f(l, v); else if (t === gl.INT) gl.uniform1i(l, v); else if (t === gl.FLOAT_VEC2) gl.uniform2fv(l, v);
       else if (t === gl.FLOAT_VEC3) gl.uniform3fv(l, v); else if (t === gl.FLOAT_VEC4) gl.uniform4fv(l, v);
       else if (t === gl.FLOAT_MAT4) gl.uniformMatrix4fv(l, false, v); else if (t === gl.FLOAT_MAT3) gl.uniformMatrix3fv(l, false, v);
+      else if (t === gl.SAMPLER_CUBE) { gl.activeTexture(gl.TEXTURE0 + this.unit); gl.bindTexture(gl.TEXTURE_CUBE_MAP, v); gl.uniform1i(l, this.unit++); }
       else if (t === gl.SAMPLER_2D) { gl.activeTexture(gl.TEXTURE0 + this.unit); gl.bindTexture(gl.TEXTURE_2D, v || this.blank()); gl.uniform1i(l, this.unit++); }
     }
     return this;
@@ -284,6 +287,6 @@ export class Renderer {
     const pass = (k, dst, u) => { gl.bindFramebuffer(gl.FRAMEBUFFER, dst ? dst.f : null); gl.viewport(0, 0, dst ? dst.w : w, dst ? dst.h : h); this.use(k, u); gl.drawArrays(gl.TRIANGLES, 0, 3); };
     for (let i = 1; i < C.length; i++) pass('down', C[i], { T: C[i - 1].t, px: [1 / C[i - 1].w, 1 / C[i - 1].h], cut: i === 1 ? .9 : 0 });
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); for (let i = C.length - 1; i > 1; i--) pass('up', C[i - 1], { T: C[i].t, px: [1 / C[i].w, 1 / C[i].h] }); gl.disable(gl.BLEND);
-    pass('final', null, { T: C[0].t, B: C[1].t, time: this.time % 10, bloom: this.bloom * .3, expo: this.expo, fade: this.fade, warp: this.warp });
+    pass('final', null, { T: C[0].t, B: C[1].t, time: this.time % 10, bloom: this.bloom * .3, expo: this.expo, fade: this.fade, warp: this.warp, fringe: this.fringe });
   }
 }

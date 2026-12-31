@@ -16,6 +16,12 @@ pub enum Stance {
     Assault
     /// Leave the field.
     Retreat
+    /// Circle behind the target, where its shields are thin.
+    Flank
+    /// Weave: harder to hit, and harder to hit from.
+    Evade
+    /// Cripple a ship, hold it with a tractor beam and send marines across.
+    Board
 }
 
 @derive(Copy, std.Json)
@@ -52,7 +58,30 @@ pub struct Stack {
     aim: u64 = 999
     planet: bool = false
     gone: bool = false
+    /// Carries something that can win a fight.
+    armed: bool = true
+    man: u64 = 1
+    /// Crew experience and the rank it earns.
+    xp: f64 = 0.0
+    rank: u64 = 0
+    /// Marines aboard for boarding, and bonus in close combat.
+    marines: u64 = 0
+    ground: i64 = 0
+    /// Ships shot to a standstill and spared for boarding: out of the fight, not yet destroyed.
+    lame: u64 = 0
+    /// Defenders already lost on the first of them.
+    hurt: u64 = 0
+    /// Heading, as a unit vector; both zero means it has no back.
+    fx: f64 = 0.0
+    fy: f64 = 0.0
+    /// How firmly tractor beams hold the front ship, 0 to 1, and the last round they do.
+    held: f64 = 0.0
+    grip: u64 = 0
 }
+
+/// A ship taken by boarding. It changes hands only if the captor holds the field.
+@derive(Copy, std.Json)
+pub struct Prize { side: u64, owner: u64, design: u64 }
 
 @derive(std.Json)
 pub struct Salvo {
@@ -65,6 +94,8 @@ pub struct Salvo {
     x: f64
     y: f64
     left: f64
+    /// Crew skill and steadiness when it was launched.
+    edge: f64 = 0.0
 }
 
 @derive(Copy, Eq, std.Json)
@@ -78,6 +109,12 @@ pub enum Act {
     Die
     Flee
     Fix
+    /// Interceptors meet a salvo: `b` is the salvo, `hits` missiles stopped.
+    Guard
+    /// A tractor beam takes hold.
+    Pull
+    /// Marines cross: `n` sent, `hits` defenders beaten, `kills` 1 when the ship is taken.
+    Board
 }
 
 @derive(std.Json)
@@ -90,6 +127,8 @@ pub struct Beat {
     hits: u64 = 0
     dmg: f64 = 0.0
     kills: u64 = 0
+    /// Of the kills, ships left drifting for boarders.
+    lame: u64 = 0
     x: f64 = 0.0
     y: f64 = 0.0
 }
@@ -106,6 +145,10 @@ pub struct Battle {
     over: bool = false
     winner: u64 = 1
     auto: bool = false
+    /// Per side, when people command both: who has given this round's orders, and who left the rest to their captains.
+    ready: Vec<bool> = [false, false]
+    hands_off: Vec<bool> = [false, false]
+    prizes: Vec<Prize> = []
     pop_lost: f64 = 0.0
     fac_lost: f64 = 0.0
     next: u64 = 1
@@ -139,18 +182,58 @@ pub fn ships_at(g: Game, e: u64, star: u64) -> Vec<u64> {
     out
 }
 
-priv fn stack_of(g: Game, r: Rules, e: u64, k: u64, n: u64, side: u64) -> Stack {
+/// Average crew experience of one design over every fleet at a star.
+priv fn xp_at(g: Game, e: u64, star: u64, k: u64) -> f64 {
+    let n = 0.0
+    let sum = 0.0
+    for f in g.fleets {
+        if f.owner == e && f.at == star && f.dest == NOWHERE && k < f.ships.len() {
+            n += f.ships[k].to_f64()
+            sum += f.ships[k].to_f64() * fleet_xp(f, k)
+        }
+    }
+    if n > 0.0 { sum / n } else { 0.0 }
+}
+
+/// Defenders on one ship, by hull.
+pub fn crew(hull: u64) -> u64 {
+    match hull {
+        0 => 2
+        1 => 8
+        2 => 32
+        _ => 130
+    }
+}
+
+/// Tractor beams needed to hold one ship, by hull.
+pub fn mass(hull: u64) -> u64 {
+    match hull {
+        0 => 1
+        1 => 2
+        2 => 5
+        _ => 16
+    }
+}
+
+/// Marines carried for each tractor beam.
+pub const PARTY: u64 = 3
+
+priv fn stack_of(g: Game, r: Rules, e: u64, star: u64, k: u64, n: u64, side: u64) -> Stack {
     let d = g.empires[e].designs[k]
     let guns: Vec<Gun> = []
     let beams = false
     let bombs = false
+    let armed = false
+    let marines: u64 = 0
     for s in d.weapons {
         guns.push(Gun { w: s.w, n: s.n, ammo: r.weapons[s.w].ammo })
         let kind = r.weapons[s.w].kind
         if kind == .Beam || kind == .Torpedo { beams = true }
         if kind == .Bomb { bombs = true }
+        if kind != .Guard { armed = true }
+        if kind == .Tractor { marines += s.n * n * PARTY }
     }
-    let stance: Stance = if guns.len() == 0 {
+    let stance: Stance = if !armed {
         .Retreat
     } else if bombs && side == 0 {
         .Assault
@@ -159,7 +242,8 @@ priv fn stack_of(g: Game, r: Rules, e: u64, k: u64, n: u64, side: u64) -> Stack 
     } else {
         .Standoff
     }
-    let race = r.races[g.empires[e].race].id.clone()
+    let race = r.races[if d.origin == NOBODY { g.empires[e].race } else { d.origin }].id.clone()
+    let xp = xp_at(g, e, star, k)
     let word = hull_word(d.hull)
     Stack {
         side, owner: e, design: k, name: d.name.clone(),
@@ -169,6 +253,9 @@ priv fn stack_of(g: Game, r: Rules, e: u64, k: u64, n: u64, side: u64) -> Stack 
         speed: 7.0 + d.warp.to_f64() * 1.6 + d.man.to_f64() * 1.5,
         repair: lv(g, e, .Repair).to_f64() / 100.0,
         guns: move guns, x: 0.0, y: 0.0, stance,
+        armed, man: d.man, xp, rank: rank_of(xp), marines,
+        ground: lv(g, e, .Ground).to_i64() + r.races[g.empires[e].race].ground,
+        fx: if side == 0 { 1.0 } else { -1.0 },
     }
 }
 
@@ -176,7 +263,7 @@ priv fn monster(g: Game, star: u64) -> Stack {
     let hp = std.num.max(g.stars[star].guard_hp, 1.0)
     let base = Stack {
         side: 1, owner: NOBODY, design: NOWHERE, name: "", model: "", hull: 3, count: 1, start: 1,
-        top: hp, hp, shield: 0, attack: 2, dodge: 0, ecm: 0, speed: 8.0, repair: 0.0, guns: [], x: 0.0, y: 0.0,
+        top: hp, hp, shield: 0, attack: 2, dodge: 0, ecm: 0, speed: 8.0, repair: 0.0, guns: [], x: 0.0, y: 0.0, fx: -1.0,
     }
     match g.stars[star].guard {
         1 => Stack {
@@ -205,7 +292,7 @@ pub fn muster(g: Game, r: Rules, star: u64, attacker: u64, foe: u64) -> Battle {
         }
         let ships = ships_at(g, e, star)
         for k in 0..ships.len() {
-            if ships[k] > 0 { b.stacks.push(stack_of(g, r, e, k, ships[k], side)) }
+            if ships[k] > 0 { b.stacks.push(stack_of(g, r, e, star, k, ships[k], side)) }
         }
         if side == 1 && g.stars[star].owner == e {
             let best: u64 = 1
@@ -218,7 +305,7 @@ pub fn muster(g: Game, r: Rules, star: u64, attacker: u64, foe: u64) -> Battle {
                 side: 1, owner: e, design: NOWHERE, name: g.stars[star].name.clone(), model: "planet", hull: 3,
                 count: n, start: n, top: hp, hp,
                 shield: lv(g, e, .Shield) + g.stars[star].pshield,
-                attack: lv(g, e, .Comp).to_i64() + 1, dodge: -2, ecm: 0, speed: 0.0, repair: 0.0,
+                attack: lv(g, e, .Comp).to_i64() + 3, dodge: -2, ecm: 0, speed: 0.0, repair: 0.0,
                 guns: [Gun { w: best, n: 3, ammo: 99 }],
                 x: 0.0, y: 0.0, planet: true,
             })
@@ -252,9 +339,11 @@ priv fn deploy(mut b: Battle) {
 /// Is this stack still able to fight or be shot at?
 pub fn standing(s: Stack) -> bool { !s.gone && s.count > 0 }
 
+priv fn dangerous(s: Stack) -> bool { s.armed && s.guns.len() > 0 }
+
 priv fn side_alive(b: Battle, side: u64) -> bool {
     for s in b.stacks {
-        if s.side == side && standing(s) && (s.guns.len() > 0) { return true }
+        if s.side == side && standing(s) && dangerous(s) { return true }
     }
     false
 }
@@ -269,7 +358,7 @@ priv fn choose_target(b: Battle, i: u64) -> u64 {
         let o = b.stacks[j]
         if o.side == me.side || !standing(o) { continue }
         let v = dist(me.x, me.y, o.x, o.y)
-        if o.guns.len() == 0 { v += 60.0 }
+        if !dangerous(o) { v += 60.0 }
         // Big guns prefer big targets; swatting fighters with a dreadnought is waste.
         if me.hull >= 2 && o.hull == 0 { v += 12.0 }
         if me.stance == .Assault && o.planet { v -= 200.0 }
@@ -293,10 +382,55 @@ priv fn hit_odds(attack: i64, dodge: i64) -> f64 {
     std.num.clamp(0.55 + (attack - dodge).to_f64() * 0.08, 0.08, 0.96)
 }
 
+/// How much harder a weaving ship is to hit.
+priv fn weave(s: Stack) -> f64 { if s.stance == .Evade { 0.05 + s.man.to_f64() * 0.03 } else { 0.0 } }
+
+priv fn hold_of(b: Battle, i: u64) -> f64 { if b.stacks[i].grip >= b.round { b.stacks[i].held } else { 0.0 } }
+
+/// Crew skill, weaving and tractor beams, as a change to the odds of a hit.
+priv fn skill(b: Battle, i: u64) -> f64 { b.stacks[i].rank.to_f64() * 0.03 - (if b.stacks[i].stance == .Evade { 0.12 } else { 0.0 }) }
+
+priv fn cover(b: Battle, to: u64) -> f64 { b.stacks[to].rank.to_f64() * 0.02 + weave(b.stacks[to]) - hold_of(b, to) * 0.12 }
+
+/// Is stack `i` behind stack `to`?
+priv fn astern(b: Battle, i: u64, to: u64) -> bool {
+    let t = b.stacks[to]
+    if t.planet || (t.fx == 0.0 && t.fy == 0.0) { return false }
+    let d = std.num.max(dist(b.stacks[i].x, b.stacks[i].y, t.x, t.y), 0.01)
+    ((b.stacks[i].x - t.x) * t.fx + (b.stacks[i].y - t.y) * t.fy) / d < -0.35
+}
+
+/// Turn a stack toward a direction. Fighters spin on the spot; dreadnoughts take several rounds.
+priv fn steer(mut b: Battle, i: u64, dx: f64, dy: f64) {
+    let far = std.f64.sqrt(dx * dx + dy * dy)
+    if far < 0.01 { return }
+    let t: f64 = match b.stacks[i].hull {
+        0 => 1.0
+        1 => 0.8
+        2 => 0.5
+        _ => 0.35
+    }
+    let fx = b.stacks[i].fx
+    let fy = b.stacks[i].fy
+    let wx = dx / far
+    let wy = dy / far
+    // Facing straight away: pick a side to turn through.
+    if fx * wx + fy * wy < -0.9 && t < 1.0 {
+        wx = -fy
+        wy = fx
+    }
+    let nx = fx * (1.0 - t) + wx * t
+    let ny = fy * (1.0 - t) + wy * t
+    let n = std.num.max(std.f64.sqrt(nx * nx + ny * ny), 0.01)
+    b.stacks[i].fx = nx / n
+    b.stacks[i].fy = ny / n
+}
+
 /// Resolve `shots` shots; returns `(hits, damage, kills)`. No shot can kill more than one ship.
-priv fn strike(mut g: Game, mut b: Battle, to: u64, shots: u64, lo: u64, hi: u64, odds: f64, pierce: f64) -> (u64, f64, u64) {
+/// The first `mercy` ships beaten are left drifting instead of destroyed.
+priv fn strike(mut g: Game, mut b: Battle, to: u64, shots: u64, lo: u64, hi: u64, odds: f64, pierce: f64, mercy: u64) -> (u64, f64, u64) {
     let hits: u64 = 0
-    let total = 0.0
+    let total: f64 = 0.0
     let kills: u64 = 0
     // Large volleys are rolled in groups so a thousand lasers cost no more than two hundred.
     let group = shots / 160 + 1
@@ -317,6 +451,7 @@ priv fn strike(mut g: Game, mut b: Battle, to: u64, shots: u64, lo: u64, hi: u64
             if b.stacks[to].top <= 0.0 {
                 b.stacks[to].count -= 1
                 b.stacks[to].top = b.stacks[to].hp
+                if kills < mercy { b.stacks[to].lame += 1 }
                 kills += 1
             }
         }
@@ -336,7 +471,24 @@ pub fn fight_round(mut g: Game, r: Rules, mut b: Battle) {
     b.round += 1
     b.beats = []
     // Computer-run sides withdraw when hopeless.
-    for side in 0u64..2 { morale(g, r, mut b, side) }
+    for side in 0u64..2 {
+        captains(g, r, mut b, side)
+        morale(g, r, mut b, side)
+    }
+
+    // Interceptors ready this round, per stack.
+    let spare: Vec<u64> = []
+    let used: Vec<bool> = []
+    for s in b.stacks {
+        let n: u64 = 0
+        if standing(s) {
+            for q in s.guns {
+                if r.weapons[q.w].kind == .Guard && q.ammo > 0 { n += q.n * s.count }
+            }
+        }
+        spare.push(n)
+        used.push(false)
+    }
 
     // Salvos in flight move first.
     let k: u64 = 0
@@ -352,9 +504,9 @@ pub fn fight_round(mut g: Game, r: Rules, mut b: Battle) {
         let d = dist(b.salvos[k].x, b.salvos[k].y, tx, ty)
         if d <= speed {
             let w = b.salvos[k].w
-            let n = b.salvos[k].n
-            let odds = hit_odds(b.salvos[k].attack + 2, b.stacks[to].dodge + b.stacks[to].ecm)
-            let (hits, dmg, kills) = strike(mut g, mut b, to, n, r.weapons[w].lo, r.weapons[w].hi, odds, 0.0)
+            let n = intercept(mut g, r, mut b, k, mut spare, mut used)
+            let odds = std.num.clamp(hit_odds(b.salvos[k].attack, b.stacks[to].dodge + b.stacks[to].ecm) + b.salvos[k].edge - cover(b, to), 0.05, 0.96)
+            let (hits, dmg, kills) = strike(mut g, mut b, to, n, r.weapons[w].lo, r.weapons[w].hi, odds, 0.0, 0)
             b.beats.push(Beat { act: .Hit, a: b.salvos[k].id, b: to, w, n, hits, dmg, kills, x: tx, y: ty })
             fallen(mut b, to)
             b.salvos.swap_remove(k) catch { NotFound => return }
@@ -370,6 +522,14 @@ pub fn fight_round(mut g: Game, r: Rules, mut b: Battle) {
         b.salvos[k].y += (ty - b.salvos[k].y) / d * speed
         b.beats.push(Beat { act: .Fly, a: b.salvos[k].id, b: to, x: b.salvos[k].x, y: b.salvos[k].y })
         k += 1
+    }
+
+    for i in 0..b.stacks.len() {
+        if !used[i] { continue }
+        for q in 0..b.stacks[i].guns.len() {
+            let gun = b.stacks[i].guns[q]
+            if r.weapons[gun.w].kind == .Guard && gun.ammo > 0 { b.stacks[i].guns[q].ammo -= 1 }
+        }
     }
 
     // Fast stacks act first; ties go to the defender.
@@ -395,14 +555,119 @@ pub fn fight_round(mut g: Game, r: Rules, mut b: Battle) {
         b.winner = if first && !second { 0 } else { 1 }
         // Bombers left alone over an undefended world finish their run.
         if b.winner == 0 { last_run(mut g, r, mut b) }
+        let won = b.winner
+        mop_up(mut g, mut b, won)
     }
+}
+
+/// Missiles about to land: the target and its close neighbours fire interceptors. Returns the missiles left.
+priv fn intercept(mut g: Game, r: Rules, mut b: Battle, k: u64, mut spare: Vec<u64>, mut used: Vec<bool>) -> u64 {
+    let to = b.salvos[k].to
+    let n = b.salvos[k].n
+    let w = r.weapons[b.salvos[k].w]
+    for turn in 0u64..2 {
+        for i in 0..b.stacks.len() {
+            // The target defends itself first, then its escorts help.
+            if (turn == 0) != (i == to) || spare[i] == 0 || n == 0 { continue }
+            let s = b.stacks[i]
+            if s.side != b.stacks[to].side || !standing(s) || dist(s.x, s.y, b.stacks[to].x, b.stacks[to].y) > r.weapons[GUARD].range { continue }
+            // Newer missiles are quicker; torpedoes are balls of plasma.
+            let level = if w.kind == .Torpedo { w.level + 3 } else { w.level }
+            let odds = std.num.clamp(0.78 + s.ecm.to_f64() * 0.05 + s.rank.to_f64() * 0.04 - level.to_f64() * 0.05, 0.15, 0.9)
+            let shots = std.num.min(spare[i], n * 2)
+            spare[i] -= shots
+            used[i] = true
+            let hits: u64 = 0
+            let group = shots / 160 + 1
+            let left = shots
+            while left > 0 && n > 0 {
+                let m = std.num.min(group, left)
+                left -= m
+                if chance(mut g) < odds {
+                    let down = std.num.min(m, n)
+                    n -= down
+                    hits += down
+                }
+            }
+            b.beats.push(Beat { act: .Guard, a: i, b: b.salvos[k].id, w: GUARD, n: shots, hits, x: b.stacks[to].x, y: b.stacks[to].y })
+        }
+    }
+    b.salvos[k].n = n
+    n
+}
+
+/// Move behind the target: straight there from the side, around it from the front.
+priv fn flank(mut b: Battle, i: u64, to: u64, speed: f64) {
+    let t = b.stacks[to].clone()
+    let rx = b.stacks[i].x - t.x
+    let ry = b.stacks[i].y - t.y
+    let d = std.num.max(dist(rx, ry, 0.0, 0.0), 0.01)
+    let front = (rx * t.fx + ry * t.fy) / d
+    let gx = t.x - t.fx * 12.0
+    let gy = t.y - t.fy * 12.0
+    if front > -0.2 {
+        let turn = ry * t.fx - rx * t.fy
+        let side = if turn > 0.5 || (turn > -0.5 && i % 2 == 0) { 1.0 } else { -1.0 }
+        gx = t.x - t.fy * side * 14.0 - t.fx * 5.0
+        gy = t.y + t.fx * side * 14.0 - t.fy * 5.0
+    }
+    gx = std.num.clamp(gx, 2.0, FIELD_W - 2.0)
+    gy = std.num.clamp(gy, 3.0, FIELD_H - 3.0)
+    let go = dist(gx, gy, b.stacks[i].x, b.stacks[i].y)
+    if go > 0.5 {
+        let step = std.num.min(speed, go) / go
+        b.stacks[i].x += (gx - b.stacks[i].x) * step
+        b.stacks[i].y += (gy - b.stacks[i].y) * step
+        b.beats.push(Beat { act: .Move, a: i, x: b.stacks[i].x, y: b.stacks[i].y })
+    }
+}
+
+/// Is stack `to` something stack `i` could send marines to?
+priv fn boardable(b: Battle, i: u64, to: u64) -> bool {
+    let t = b.stacks[to]
+    b.stacks[i].marines > 0 && t.side != b.stacks[i].side && !t.gone && !t.planet && t.design != NOWHERE
+}
+
+priv fn beams_of(r: Rules, s: Stack) -> u64 {
+    let n: u64 = 0
+    for q in s.guns {
+        if r.weapons[q.w].kind == .Tractor { n += q.n * s.count }
+    }
+    n
+}
+
+/// Marines cross to a drifting ship and fight its crew deck by deck.
+priv fn storm(mut g: Game, mut b: Battle, i: u64, to: u64) {
+    let guard = crew(b.stacks[to].hull) - std.num.min(b.stacks[to].hurt, crew(b.stacks[to].hull) - 1)
+    let party = std.num.min(b.stacks[i].marines, guard * 2)
+    let ours = party
+    let theirs = guard
+    let mine = b.stacks[i].ground + b.stacks[i].rank.to_i64() * 6
+    // Defenders know their own corridors.
+    let foes = b.stacks[to].ground + b.stacks[to].rank.to_i64() * 6 + 10
+    while ours > 0 && theirs > 0 {
+        let x = roll(mut g, 100).to_i64() + mine
+        let y = roll(mut g, 100).to_i64() + foes
+        if x > y { theirs -= 1 } else { ours -= 1 }
+    }
+    b.stacks[i].marines -= party - ours
+    let won = theirs == 0
+    if won {
+        b.prizes.push(Prize { side: b.stacks[i].side, owner: b.stacks[to].owner, design: b.stacks[to].design })
+        b.stacks[to].lame -= 1
+        b.stacks[to].hurt = 0
+    } else {
+        b.stacks[to].hurt += guard - theirs
+    }
+    b.beats.push(Beat { act: .Board, a: i, b: to, w: TRACTOR, n: party, hits: guard - theirs, kills: if won { 1 } else { 0 }, x: b.stacks[to].x, y: b.stacks[to].y })
 }
 
 priv fn act(mut g: Game, r: Rules, mut b: Battle, i: u64) {
     let side = b.stacks[i].side
-    let speed = b.stacks[i].speed
+    let speed = b.stacks[i].speed * (1.0 - 0.7 * hold_of(b, i))
     if b.stacks[i].stance == .Retreat && speed > 0.0 {
         b.stacks[i].x += if side == 0 { -speed * 1.6 } else { speed * 1.6 }
+        steer(mut b, i, if side == 0 { -1.0 } else { 1.0 }, 0.0)
         b.beats.push(Beat { act: .Move, a: i, x: b.stacks[i].x, y: b.stacks[i].y })
         if b.stacks[i].x < -4.0 || b.stacks[i].x > FIELD_W + 4.0 {
             b.stacks[i].gone = true
@@ -415,12 +680,19 @@ priv fn act(mut g: Game, r: Rules, mut b: Battle, i: u64) {
     let to = choose_target(b, i)
     let goal = if bombing && world != NOWHERE { world } else { to }
     if goal == NOWHERE { return }
-    if speed > 0.0 {
+    let boarding = b.stacks[i].stance == .Board && boardable(b, i, goal)
+    let pulls = beams_of(r, b.stacks[i])
+    let circling = b.stacks[i].stance == .Flank && !b.stacks[goal].planet
+    if speed > 0.0 && circling {
+        flank(mut b, i, goal, speed)
+    } else if speed > 0.0 {
         let gx = b.stacks[goal].x
         let gy = b.stacks[goal].y
         let d = dist(b.stacks[i].x, b.stacks[i].y, gx, gy)
         let want = if bombing { 8.0 } else { match b.stacks[i].stance {
             .Standoff => 48.0
+            .Evade => 18.0
+            .Board => 9.0
             _ => 14.0
         } }
         let step = std.num.clamp(d - want, -speed * 0.7, speed)
@@ -438,9 +710,11 @@ priv fn act(mut g: Game, r: Rules, mut b: Battle, i: u64) {
             b.beats.push(Beat { act: .Move, a: i, x: b.stacks[i].x, y: b.stacks[i].y })
         }
     }
+    if speed > 0.0 { steer(mut b, i, b.stacks[goal].x - b.stacks[i].x, b.stacks[goal].y - b.stacks[i].y) }
     for q in 0..b.stacks[i].guns.len() {
         let gun = b.stacks[i].guns[q]
         let kind = r.weapons[gun.w].kind
+        if kind == .Guard || kind == .Tractor { continue }
         let range = r.weapons[gun.w].range
         let shots = gun.n * b.stacks[i].count
         if r.weapons[gun.w].ammo > 0 && gun.ammo == 0 { continue }
@@ -457,15 +731,52 @@ priv fn act(mut g: Game, r: Rules, mut b: Battle, i: u64) {
         if d > range { continue }
         if r.weapons[gun.w].ammo > 0 { b.stacks[i].guns[q].ammo -= 1 }
         if kind == .Beam {
-            let odds = hit_odds(b.stacks[i].attack, b.stacks[aim].dodge) - d / range * 0.12
-            let (hits, dmg, kills) = strike(mut g, mut b, aim, shots, r.weapons[gun.w].lo, r.weapons[gun.w].hi, odds, 0.0)
-            b.beats.push(Beat { act: .Fire, a: i, b: aim, w: gun.w, n: shots, hits, dmg, kills })
+            let behind = astern(b, i, aim)
+            let odds = std.num.clamp(hit_odds(b.stacks[i].attack, b.stacks[aim].dodge) - d / range * 0.12 + skill(b, i) - cover(b, aim) + (if behind { 0.1 } else { 0.0 }), 0.05, 0.96)
+            let was = b.stacks[aim].lame
+            let (hits, dmg, kills) = strike(mut g, mut b, aim, shots, r.weapons[gun.w].lo, r.weapons[gun.w].hi, odds, if behind { 0.5 } else { 0.0 }, if boarding && d <= r.weapons[TRACTOR].range + 4.0 { pulls / mass(b.stacks[aim].hull) } else { 0 })
+            let lame = b.stacks[aim].lame - was
+            b.beats.push(Beat { act: .Fire, a: i, b: aim, w: gun.w, n: shots, hits, dmg, kills, lame })
             fallen(mut b, aim)
         } else {
             b.next += 1
-            let s = Salvo { id: b.next, from: i, to: aim, w: gun.w, n: shots, attack: b.stacks[i].attack, x: b.stacks[i].x, y: b.stacks[i].y, left: range + 26.0 }
+            let s = Salvo { id: b.next, from: i, to: aim, w: gun.w, n: shots, attack: b.stacks[i].attack, x: b.stacks[i].x, y: b.stacks[i].y, left: range + 26.0, edge: skill(b, i) }
             b.beats.push(Beat { act: .Launch, a: i, b: aim, w: gun.w, n: shots, hits: s.id })
             b.salvos.push(move s)
+        }
+    }
+    if pulls == 0 { return }
+    // Tractor beams last, when the guns have done their work: first the drifting ships, then the living.
+    let left = pulls
+    if b.stacks[i].stance == .Board {
+        for to in 0..b.stacks.len() {
+            let need = mass(b.stacks[to].hull)
+            if !boardable(b, i, to) || dist(b.stacks[i].x, b.stacks[i].y, b.stacks[to].x, b.stacks[to].y) > r.weapons[TRACTOR].range { continue }
+            while left >= need && b.stacks[to].lame > 0 && b.stacks[i].marines > 0 {
+                left -= need
+                let had = b.stacks[to].lame
+                storm(mut g, mut b, i, to)
+                if b.stacks[to].lame == had { break }
+            }
+        }
+    }
+    let prey = choose_target(b, i)
+    if left == 0 || prey == NOWHERE || b.stacks[prey].planet { return }
+    if dist(b.stacks[i].x, b.stacks[i].y, b.stacks[prey].x, b.stacks[prey].y) > r.weapons[TRACTOR].range { return }
+    // A beam grips one ship; on a crowd the hold is shared out.
+    let need = mass(b.stacks[prey].hull)
+    let share = std.num.min(left.to_f64() / (need * b.stacks[prey].count).to_f64(), 1.0)
+    b.stacks[prey].held = std.num.max(share, hold_of(b, prey))
+    b.stacks[prey].grip = b.round + 1
+    b.beats.push(Beat { act: .Pull, a: i, b: prey, w: TRACTOR, n: left, x: b.stacks[prey].x, y: b.stacks[prey].y })
+}
+
+/// With the field won, boarders finish with the ships still drifting on it.
+priv fn mop_up(mut g: Game, mut b: Battle, side: u64) {
+    for i in 0..b.stacks.len() {
+        if b.stacks[i].side != side || !standing(b.stacks[i]) || b.stacks[i].stance != .Board { continue }
+        for to in 0..b.stacks.len() {
+            while boardable(b, i, to) && b.stacks[to].lame > 0 { storm(mut g, mut b, i, to) }
         }
     }
 }
@@ -476,7 +787,7 @@ priv fn drop_bombs(mut g: Game, r: Rules, mut b: Battle, i: u64, world: u64, w: 
     let hi = r.weapons[w].hi
     if b.stacks[world].count > 0 {
         let odds = hit_odds(b.stacks[i].attack, -2)
-        let (hits, dmg, kills) = strike(mut g, mut b, world, shots, lo, hi, odds, 0.3)
+        let (hits, dmg, kills) = strike(mut g, mut b, world, shots, lo, hi, odds + skill(b, i), 0.3, 0)
         b.beats.push(Beat { act: .Bomb, a: i, b: world, w, n: shots, hits, dmg, kills })
         fallen(mut b, world)
         return
@@ -510,18 +821,61 @@ pub fn side_value(r: Rules, b: Battle, side: u64) -> f64 {
         let fire = 0.0
         for q in s.guns {
             let w = r.weapons[q.w]
+            if w.kind == .Tractor && s.marines > 0 { fire += 4.0 * q.n.to_f64() }
             if w.kind != .Bomb && (w.ammo == 0 || q.ammo > 0) { fire += (w.lo + w.hi).to_f64() * 0.5 * q.n.to_f64() }
         }
         let n = s.count.to_f64()
-        total += std.f64.sqrt(fire * n * (1.0 + s.attack.to_f64() * 0.1) * s.hp * n * (1.0 + s.shield.to_f64() * 0.15) + 0.01)
+        total += std.f64.sqrt(fire * n * (1.0 + s.attack.to_f64() * 0.1) * s.hp * n * (1.0 + s.shield.to_f64() * 0.15) * (1.0 + s.rank.to_f64() * 0.1) + 0.01)
     }
     total
+}
+
+/// Fighting value of `n` ships of a stack at full ammunition; the yardstick for experience.
+priv fn worth(r: Rules, s: Stack, n: u64) -> f64 {
+    let fire = 0.0
+    for q in s.guns { fire += (r.weapons[q.w].lo + r.weapons[q.w].hi).to_f64() * 0.5 * q.n.to_f64() }
+    n.to_f64() * std.f64.sqrt(fire * s.hp * (1.0 + s.shield.to_f64() * 0.15))
+}
+
+/// Experience a side earns: more for a hard fight, less for a massacre, half for running.
+pub fn lesson(r: Rules, b: Battle, side: u64) -> f64 {
+    let mine = 0.01
+    let theirs = 0.0
+    let slain = 0.0
+    for s in b.stacks {
+        if s.side == side { mine += worth(r, s, s.start) } else {
+            theirs += worth(r, s, s.start)
+            slain += worth(r, s, s.start - s.count)
+        }
+    }
+    let gain = 6.0 * std.num.min(theirs / mine * 2.0, 1.0) + 20.0 * std.num.min(slain / mine, 1.0)
+    if b.winner == side { gain } else { gain * 0.5 }
+}
+
+/// Computer captains choose how to fight. People keep the orders they gave.
+priv fn captains(g: Game, r: Rules, mut b: Battle, side: u64) {
+    let e = b.sides[side]
+    if e == NOBODY || (at_table(g, e) && !b.auto && !b.hands_off[side]) { return }
+    let ratio = side_value(r, b, side) / std.num.max(side_value(r, b, 1 - side), 0.01)
+    let line: u64 = 0
+    for s in b.stacks {
+        if s.side == side && standing(s) && dangerous(s) && !s.planet { line += 1 }
+    }
+    for i in 0..b.stacks.len() {
+        let s = b.stacks[i].clone()
+        if s.side != side || s.planet || !standing(s) || !dangerous(s) || s.stance == .Retreat || s.stance == .Assault || s.stance == .Standoff { continue }
+        let to = choose_target(b, i)
+        if to == NOWHERE { continue }
+        let t = b.stacks[to].clone()
+        let able = beams_of(r, s) >= mass(t.hull) && boardable(b, i, to) && s.marines > crew(t.hull) && t.hull >= 1 && t.hull + 1 >= s.hull
+        b.stacks[i].stance = if able && ratio > 0.8 { .Board } else if line > 1 && s.hull <= 2 && s.speed >= t.speed && !t.planet && i % 2 == 1 { .Flank } else { .Engage }
+    }
 }
 
 priv fn morale(g: Game, r: Rules, mut b: Battle, side: u64) {
     let e = b.sides[side]
     if e == NOBODY || b.round < 3 { return }
-    if g.empires[e].human && !b.auto { return }
+    if at_table(g, e) && !b.auto && !b.hands_off[side] { return }
     let mine = side_value(r, b, side)
     let theirs = side_value(r, b, 1 - side)
     let nerve = match g.empires[e].persona {
@@ -558,15 +912,18 @@ pub fn settle(mut g: Game, r: Rules, b: Battle) {
             let had: u64 = 0
             for s in b.stacks {
                 if s.side == side && !s.planet && s.design == k {
-                    left += s.count
+                    // Whoever holds the field tows its own cripples home.
+                    left += s.count + (if b.winner == side { s.lame } else { 0 })
                     had += s.start
                 }
             }
             if had > left { lose_ships(mut g, e, b.star, k, had - left) }
+            if left > 0 { train(mut g, e, b.star, k, lesson(r, b, side)) }
         }
         let beaten = b.winner != side
         if beaten { send_home(mut g, e, b.star) }
     }
+    claim(mut g, r, b)
     let world = planet_ix(b)
     if world != NOWHERE {
         let e = b.sides[1]
@@ -581,6 +938,98 @@ pub fn settle(mut g: Game, r: Rules, b: Battle) {
         }
     }
     drop_empty(mut g)
+}
+
+priv fn train(mut g: Game, e: u64, star: u64, k: u64, gain: f64) {
+    for i in 0..g.fleets.len() {
+        if g.fleets[i].owner == e && g.fleets[i].at == star && g.fleets[i].dest == NOWHERE && k < g.fleets[i].ships.len() && g.fleets[i].ships[k] > 0 {
+            let xp = std.num.min(fleet_xp(g.fleets[i], k) + gain, 100.0)
+            set_xp(mut g, i, k, xp)
+        }
+    }
+}
+
+/// Hand captured ships to the victor, and let engineers take one apart for its secrets.
+priv fn claim(mut g: Game, r: Rules, b: Battle) {
+    let learned = false
+    for p in b.prizes {
+        if p.side != b.winner { continue }
+        let e = b.sides[p.side]
+        let d = g.empires[p.owner].designs[p.design].clone()
+        let hull = d.hull
+        if !learned { learned = study(mut g, r, e, p.owner, d, b.star) }
+        let slot = prize_slot(mut g, e, p.owner, move d)
+        if slot == NOWHERE {
+            // No berth for another foreign class: sell the hulk.
+            g.empires[e].bank += r.hulls[hull].cost
+        } else {
+            add_ships(mut g, e, b.star, slot, 1)
+        }
+    }
+}
+
+/// Foreign classes an empire can keep in service at once.
+pub const PRIZES: u64 = 4
+
+priv fn prize_slot(mut g: Game, e: u64, from: u64, move d: Design) -> u64 {
+    let race = if d.origin == NOBODY { g.empires[from].race } else { d.origin }
+    let free = NOWHERE
+    let have: u64 = 0
+    for k in 0..g.empires[e].designs.len() {
+        let x = g.empires[e].designs[k]
+        if !x.prize { continue }
+        have += 1
+        if x.origin == race && x.name == d.name && x.hp == d.hp && x.power == d.power { return k }
+        if ship_count(g, e, k) == 0 { free = k }
+    }
+    if free == NOWHERE && have >= PRIZES { return NOWHERE }
+    d.prize = true
+    d.active = false
+    d.origin = race
+    if free != NOWHERE { return install_design(mut g, e, move d, free) }
+    // Prizes sit after the six slots our own yards use.
+    while g.empires[e].designs.len() < MAX_DESIGNS { g.empires[e].designs.push(Design { name: "", hull: 0, active: false, cost: 1.0, hp: 1.0 }) }
+    let end = g.empires[e].designs.len()
+    install_design(mut g, e, move d, end)
+}
+
+/// Take a prize apart. Big ships teach more, and nothing far beyond our science makes sense to us.
+/// One technology per battle at most; a failed study still speeds up our own research.
+priv fn study(mut g: Game, r: Rules, e: u64, from: u64, d: Design, star: u64) -> bool {
+    let list: Vec<u64> = []
+    for t in 0..r.techs.len() {
+        let x = r.techs[t]
+        if g.empires[e].known[t] || x.level > field_level(g, r, e, x.field) + 3 { continue }
+        let aboard = match x.eff {
+            .Comp => x.val <= d.comp
+            .Shield => x.val <= d.shield
+            .Ecm => x.val <= d.ecm
+            .Armor => x.val <= d.armor
+            .Warp => x.val <= d.warp
+            .Man => x.val <= d.man
+            .Weapon => d.weapons.any({ w => w.w == x.val })
+            _ => false
+        }
+        if aboard && (x.eff == .Weapon || x.val > g.empires[e].lv[x.eff.ix()]) { list.push(t) }
+    }
+    if list.len() == 0 { return false }
+    let t = list[roll(mut g, list.len())]
+    let name = r.techs[t].name.clone()
+    let ship = d.name.clone()
+    let luck = match d.hull {
+        0 => 0.1
+        1 => 0.2
+        2 => 0.4
+        _ => 0.6
+    }
+    if chance(mut g) < luck {
+        learn(mut g, r, e, t)
+        tell(mut g, e, "tech", "Secrets of the $ship", "Our engineers took the captured ship apart. We can now build: $name.", "derelict", star, from)
+        return true
+    }
+    let field = r.techs[t].field
+    g.empires[e].points[field] += price_of(g, r, e, t) * 0.1
+    false
 }
 
 /// Empty a world of its owner.

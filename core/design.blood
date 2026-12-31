@@ -22,7 +22,9 @@ pub fn miniature(level: u64, now: u64) -> f64 {
 }
 
 pub fn knows_weapon(g: Game, r: Rules, e: u64, w: u64) -> bool {
-    if w < 2 { return true }
+    if w < 2 || w == GUARD { return true }
+    // Boarding needs marines who can fight in armour.
+    if w == TRACTOR { return lv(g, e, .Ground) > 0 }
     for i in 0..r.techs.len() {
         if g.empires[e].known[i] && r.techs[i].eff == .Weapon && r.techs[i].val == w { return true }
     }
@@ -53,7 +55,10 @@ pub fn finish_design(g: Game, r: Rules, e: u64, move d: Design) -> Design {
             .Missile => 0.9
             .Torpedo => 0.7
             .Bomb => 0.25
+            .Guard => 0.0
+            .Tractor => 0.0
         }
+        if w.kind == .Tractor { power += 4.0 * s.n.to_f64() }
         power += hit * rate * s.n.to_f64()
     }
     match d.special {
@@ -100,6 +105,7 @@ pub enum Role {
     Missile
     Bomber
     Colony
+    Boarder
 }
 
 /// Best beam, missile, torpedo or bomb this empire can mount, by damage per space after shields.
@@ -153,7 +159,15 @@ pub fn auto_design(g: Game, r: Rules, e: u64, role: Role, hull: u64, foe_shield:
     let bomb = best_weapon(g, r, e, .Bomb, foe) ?? beam
     match role {
         .Warship => {
+            // Room for anti-missile rockets, and on big hulls for a boarding party.
+            if hull >= 1 { fill(g, r, e, mut d, GUARD, 0.08) }
+            if hull >= 2 && boards(g, e) { fill(g, r, e, mut d, TRACTOR, 0.2) }
             fill(g, r, e, mut d, heavy, if hull >= 2 { 0.3 } else { 0.0 })
+            fill(g, r, e, mut d, beam, 1.0)
+        }
+        .Boarder => {
+            fill(g, r, e, mut d, GUARD, 0.06)
+            if knows_weapon(g, r, e, TRACTOR) { fill(g, r, e, mut d, TRACTOR, 0.22) }
             fill(g, r, e, mut d, beam, 1.0)
         }
         .Missile => {
@@ -168,6 +182,11 @@ pub fn auto_design(g: Game, r: Rules, e: u64, role: Role, hull: u64, foe_shield:
     }
     d.name = design_name(role, d.hull, lv(g, e, .Comp) + lv(g, e, .Armor) + field_level(g, r, e, 5))
     finish_design(g, r, e, move d)
+}
+
+/// Captains who like to take ships rather than burn them.
+pub fn boards(g: Game, e: u64) -> bool {
+    lv(g, e, .Ground) > 0 && (g.empires[e].persona == .Aggressive || g.empires[e].persona == .Ruthless || g.empires[e].goal == .Militarist || g.empires[e].goal == .Expansionist)
 }
 
 /// Add as many of a weapon as fit in `share` of what is still free.
@@ -195,6 +214,12 @@ priv fn design_name(role: Role, hull: u64, mark: u64) -> str {
             1 => "Javelin"
             2 => "Ballista"
             _ => "Cataclysm"
+        }
+        .Boarder => match hull {
+            0 => "Hook"
+            1 => "Grapple"
+            2 => "Raider"
+            _ => "Kraken"
         }
         .Bomber => match hull {
             0 => "Ember"
@@ -247,6 +272,27 @@ pub fn install_design(mut g: Game, e: u64, move d: Design, slot: u64) -> u64 {
 pub fn drop_empty(mut g: Game) {
     g.fleets.retain { f => ship_total(f.ships) > 0 }
 }
+
+/// Crew experience of one design in a fleet.
+pub fn fleet_xp(f: Fleet, k: u64) -> f64 { if k < f.xp.len() { f.xp[k] } else { 0.0 } }
+
+pub fn set_xp(mut g: Game, i: u64, k: u64, xp: f64) {
+    while g.fleets[i].xp.len() <= k { g.fleets[i].xp.push(0.0) }
+    g.fleets[i].xp[k] = xp
+}
+
+/// Add ships to a fleet. Recruits dilute a veteran crew.
+pub fn join_ships(mut g: Game, i: u64, k: u64, n: u64, xp: f64) {
+    if n == 0 { return }
+    while g.fleets[i].ships.len() <= k { g.fleets[i].ships.push(0) }
+    let had = g.fleets[i].ships[k].to_f64()
+    let now = (fleet_xp(g.fleets[i], k) * had + xp * n.to_f64()) / (had + n.to_f64())
+    g.fleets[i].ships[k] += n
+    set_xp(mut g, i, k, now)
+}
+
+/// 0 recruits, 1 seasoned, 2 veterans, 3 elite.
+pub fn rank_of(xp: f64) -> u64 { if xp >= 80.0 { 3 } else if xp >= 45.0 { 2 } else if xp >= 20.0 { 1 } else { 0 } }
 
 pub fn ship_total(ships: Vec<u64>) -> u64 {
     let n: u64 = 0

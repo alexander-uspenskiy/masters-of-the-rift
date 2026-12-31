@@ -1,5 +1,7 @@
-// Bridge to the Blood core (rift.wasm). JSON in, JSON out; one live game at a time.
+// Bridge to the Blood core (rift.wasm). JSON in, JSON out; one live game per core.
 const enc = new TextEncoder(), dec = new TextDecoder();
+/** The page makes one core; a server makes one for each room. */
+export function createCore() {
 let module, x, cap = 0, out = 0, game = 0n;
 
 function boot() {
@@ -28,11 +30,11 @@ function pull(f) {
   return dec.decode(new Uint8Array(x.memory.buffer, out, n));
 }
 
-export const core = {
+return {
   rules: null, seat: 0,
-  async load(url) {
-    const bytes = await (await fetch(url)).arrayBuffer();
-    module = await WebAssembly.compile(bytes);
+  /** From an address, or from a module compiled earlier. */
+  async load(from) {
+    module = from instanceof WebAssembly.Module ? from : await WebAssembly.compile(await (await fetch(from)).arrayBuffer());
     boot();
     this.rules = JSON.parse(pull((o, c) => x.rift_rules(o, c)));
   },
@@ -68,4 +70,21 @@ export const core = {
     }
   },
   draft(ask) { return JSON.parse(lend(JSON.stringify(ask), (p, n) => pull((o, c) => x.rift_draft(game, this.seat, p, n, o, c)))); },
+  /** What a player's own machine needs to price ship designs, and nothing more. */
+  brief(seat) { return pull((o, c) => x.rift_brief(game, seat, o, c)); },
+  borrow(text) { const h = lend(text, (p, n) => x.rift_load(p, n)); if (!h) return false; if (game) x.rift_free(game); game = h; return true; },
+  /** The computer plays an empty chair until its owner returns. */
+  away(seat, on) { x.rift_away(game, seat, on ? 1 : 0); },
+};
+}
+
+const local = createCore();
+/** The game on screen: played on this machine, or at a table somewhere else. */
+export const core = {
+  table: null, get rules() { return local.rules; }, load: from => local.load(from), start: s => local.start(s), restore: t => local.restore(t), save: () => local.save(),
+  borrow: t => local.borrow(t), draft(ask) { local.seat = this.table ? this.table.seat : 0; return local.draft(ask); },
+  view() { return this.table ? this.table.view : local.view(); },
+  /** From a table the answer arrives later, so always await it. */
+  send(cmd) { return this.table ? this.table.send(cmd) : local.send(cmd); },
+  get seat() { return local.seat; }, set seat(n) { local.seat = n; },
 };
