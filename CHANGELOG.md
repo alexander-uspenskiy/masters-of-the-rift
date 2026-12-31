@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 (2026-12-30)
+
+- The help, the empire table and the defeat screen say "race" or "population" instead of "people".
+- A repeated message replaces the earlier one instead of piling up, and proposals no longer cover the ending picture.
+- Selecting a fleet that no longer exists is ignored instead of causing an error.
+
 ## 0.2.1 (2026-12-30)
 
 - Security: a doctored save file could run code in the player's browser through the name of a star or a ship design. Names are now always shown as plain text.

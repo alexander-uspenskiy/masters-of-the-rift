@@ -29,7 +29,7 @@ const game = {
     if (v.phase === 'Battle' && v.battle) return this.openBattle(v.battle);
     if (this.fighting) { this.fighting = false; battle.stop(); $('#command').hidden = true; galaxy.show(true); audio.ambience('galaxy'); ui.draw(); }
     if (v.phase === 'Over') return ui.ending();
-    const cards = v.news.filter(n => SHOW.has(n.kind) && !(n.kind === 'tech' && v.news.filter(q => q.kind === 'tech').indexOf(n) > 0)); if (cards.length) ui.announce(cards); if (v.proposals.length) ui.toast('A rival has sent us a proposal.');
+    const cards = v.news.filter(n => SHOW.has(n.kind) && !(n.kind === 'tech' && v.news.filter(q => q.kind === 'tech').indexOf(n) > 0)); if (cards.length) ui.announce(cards); if (v.proposals.length && v.phase !== 'Over') ui.toast('A rival has sent us a proposal.');
   },
   openBattle(b) { ui.close(); this.fighting = true; galaxy.show(false); ui.orders = {}; ui.auto = false; ui.draw(); battle.start(b, this.v, core.rules, this.v.empires.map(e => core.rules.races[e.race].color)); audio.play('alert_war', { gain: .6 }); ui.battleBar(); },
   fightRound(orders) {
