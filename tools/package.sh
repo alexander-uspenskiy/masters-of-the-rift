@@ -1,9 +1,12 @@
 #!/bin/sh
-# Build the itch.io upload: release/masters-of-the-rift-web.zip, checked against itch's limits.
+# Build the itch.io upload: release/masters-of-the-rift-web-v<version>.zip, checked against itch's limits.
 set -eu
 cd "$(dirname "$0")/.."
 [ "${1:-}" = --no-build ] || ./build.sh > /dev/null
-out=release/masters-of-the-rift-web.zip
+version=$(sed -n 's/.*<meta name="version" content="\([0-9]*\.[0-9]*\.[0-9]*\)">.*/\1/p' web/index.html)
+[ -n "$version" ] || { echo "no version like 1.2.3 in web/index.html" >&2; exit 1; }
+grep -q "^## $version " CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version" >&2; exit 1; }
+out=release/masters-of-the-rift-web-v$version.zip
 mkdir -p release; rm -f "$out"
 stray=$(find web -type f \( -name '.*' -o -name '_*' -o -name '*.map' \))
 [ -z "$stray" ] || { echo "stray files in web/: $stray" >&2; exit 1; }

@@ -12,7 +12,7 @@ const game = {
   v: null, fighting: false, busy: false,
   start(setup) { if (!core.start(setup)) return ui.toast('That game could not be created.', true); this.enter(); },
   load(text) { if (!core.restore(text)) return false; this.enter(); return true; },
-  enter() { this.fighting = false; battle.stop(); $('#command').hidden = true; ui.close(); ui.sel = null; galaxy.sel = null; galaxy.v = null; this.refresh(); galaxy.show(true); audio.ambience('ambient_galaxy'); this.settle(); this.store(); },
+  enter() { this.fighting = false; battle.stop(); $('#command').hidden = true; ui.close(); ui.sel = null; galaxy.sel = null; galaxy.v = null; this.refresh(); galaxy.show(true); audio.ambience('galaxy'); this.settle(); this.store(); },
   toMenu() { galaxy.show(false); battle.stop(); this.fighting = false; $('#command').hidden = true; ui.front(); },
   /** Save soon after any order, and at once if the page is closing. */
   later() { clearTimeout(this.timer); this.timer = setTimeout(() => this.store(), 250); },
@@ -27,7 +27,7 @@ const game = {
   settle() {
     const v = this.v;
     if (v.phase === 'Battle' && v.battle) return this.openBattle(v.battle);
-    if (this.fighting) { this.fighting = false; battle.stop(); $('#command').hidden = true; galaxy.show(true); audio.ambience('ambient_galaxy'); ui.draw(); }
+    if (this.fighting) { this.fighting = false; battle.stop(); $('#command').hidden = true; galaxy.show(true); audio.ambience('galaxy'); ui.draw(); }
     if (v.phase === 'Over') return ui.ending();
     const cards = v.news.filter(n => SHOW.has(n.kind) && !(n.kind === 'tech' && v.news.filter(q => q.kind === 'tech').indexOf(n) > 0)); if (cards.length) ui.announce(cards); if (v.proposals.length) ui.toast('A rival has sent us a proposal.');
   },

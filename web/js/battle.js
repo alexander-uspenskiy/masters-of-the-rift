@@ -25,7 +25,7 @@ export class BattleScene {
     this.stacks = b.stacks.map((s, i) => this.makeStack(s, i));
     // Everyone drops out of warp.
     this.stacks.forEach((s, i) => { if (!s.planet) { s.arrive = .25 + i * .14 + s.side * .3; this.at(s.arrive, () => { this.warpFlash(s); audio.play('warp', { gain: .5, pan: s.side ? .5 : -.5, gap: .1 }); }); } });
-    audio.ambience('ambient_battle');
+    audio.ambience('battle');
   }
   stop() { this.active = false; this.layer.hidden = true; this.layer.replaceChildren(); this.stacks = []; }
   makeStack(s, i) {

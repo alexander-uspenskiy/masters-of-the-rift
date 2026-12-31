@@ -35,8 +35,9 @@ export class UI {
 
   // ---- menus -----------------------------------------------------------
   front() {
+    this.mood(false);
     const m = $('#menu'); m.hidden = false; m.className = 'title'; const saved = store.get('rift.save');
-    m.innerHTML = `<div class="front"><h1>Masters of the Rift</h1><p>Four peoples. One dead empire's throne. Settle the dark, out-think your rivals, and command the fleets that decide it.</p><div class="col">${saved ? '<button class="primary" data-do="resume">Continue</button>' : ''}<button class="${saved ? '' : 'primary'}" data-do="choose">New game</button><button data-do="loadFile">Load from a file</button><button data-do="open" data-screen="help">How to play</button></div><small class="mute">© 2026 Alex Uspenskiy. All rights reserved.</small></div>`;
+    m.innerHTML = `<div class="front"><h1>Masters of the Rift</h1><p>Four races. One dead empire's throne. Settle the dark, out-think your rivals, and command the fleets that decide it.</p><div class="col">${saved ? '<button class="primary" data-do="resume">Continue</button>' : ''}<button class="${saved ? '' : 'primary'}" data-do="choose">New game</button><button data-do="loadFile">Load from a file</button><button data-do="open" data-screen="help">How to play</button></div><small class="mute">Version ${document.querySelector('meta[name=version]').content} · © 2026 Alex Uspenskiy. All rights reserved.</small></div>`;
     $('#hud').hidden = $('#panel').hidden = true;
   }
   choose() {
@@ -141,8 +142,10 @@ export class UI {
 
   // ---- big screens -------------------------------------------------------
   open(d) { this.screen = d.screen; this.arg = d.arg; if (d.screen === 'yard') { this.slot = Math.min(this.slot, this.v.designs.length - 1); this.draft = clone(this.v.designs[this.slot]); this.price(); } audio.play('ui_open', { gain: .4 }); this.render(); }
-  close() { this.screen = null; $('#modal').hidden = true; $('#modal').innerHTML = ''; this.cards = []; if (this.v && this.sel) this.drawPanel(); }
-  render() { const m = $('#modal'), old = m.querySelector('.sheet')?.scrollTop || 0; m.hidden = false; m.style.zIndex = $('#menu').hidden ? '' : 6; m.innerHTML = `<div class="sheet"><button class="x" data-do="close" aria-label="Close">×</button>${this['scr_' + this.screen]()}</div>`; m.querySelector('.sheet').scrollTop = old; this.paintRanges(m); if (this.screen === 'yard') { $('#ship3d').replaceWith(this.viewer()); this.show = { ship: `${this.R.races[this.v.empires[this.v.me].race].id}_${['small', 'medium', 'large', 'huge'][this.draft.hull]}`, team: this.color(this.v.me) }; } }
+  /** Uneasy music while we face another race, the galaxy's own otherwise. */
+  mood(facing) { if (!this.g.fighting) audio.ambience(facing ? 'contact' : 'galaxy'); }
+  close() { this.mood(false); this.screen = null; $('#modal').hidden = true; $('#modal').innerHTML = ''; this.cards = []; if (this.v && this.sel) this.drawPanel(); }
+  render() { this.mood(this.screen === 'diplomacy'); const m = $('#modal'), old = m.querySelector('.sheet')?.scrollTop || 0; m.hidden = false; m.style.zIndex = $('#menu').hidden ? '' : 6; m.innerHTML = `<div class="sheet"><button class="x" data-do="close" aria-label="Close">×</button>${this['scr_' + this.screen]()}</div>`; m.querySelector('.sheet').scrollTop = old; this.paintRanges(m); if (this.screen === 'yard') { $('#ship3d').replaceWith(this.viewer()); this.show = { ship: `${this.R.races[this.v.empires[this.v.me].race].id}_${['small', 'medium', 'large', 'huge'][this.draft.hull]}`, team: this.color(this.v.me) }; } }
   scr_help() {
     return `<h2>How to play</h2><div class="split"><div><h3>Grow</h3><p>Every colony turns people and factories into output, and five sliders decide where it goes. Leave them to a governor policy, or drag them yourself. Keep ecology high enough to stay clean.</p><br><h3>Expand</h3><p>Your home yard starts on a colony ship. Send your scout and your first ark to nearby stars: green ◆ marks worlds you can settle now. Range grows with propulsion research and with each new colony.</p><br><h3>Research</h3><p>Each people can only discover part of the tree. The rest must be traded for, stolen or captured, so your neighbours matter.</p></div><div><h3>Fight</h3><p>Design ships, gather them, and send them at a star. Give each squadron a stance before every round, and click an enemy to focus fire. Break the missile bases, then land troops from your own worlds.</p><br><h3>Win</h3><p>Destroy every rival, or be elected Emperor by the Council, which first meets around turn 100. Winning needs two thirds of all votes, falling to a bare majority after turn 150. If a rival is elected you may refuse, and fight everyone.</p><br><h3>Keys</h3><p>Drag to move, right-drag to turn, wheel to zoom. Enter ends the turn. R research, D ships, P diplomacy, E empire, Esc closes.</p></div></div>${this.v ? '<div class="row"><button data-do="sound">' + (audio.muted ? 'Sound off' : 'Sound on') + '</button><button data-do="saveFile">Save to a file</button><button data-do="loadFile">Load from a file</button><button data-do="quit">Main menu</button></div>' : ''}`;
   }
@@ -233,6 +236,7 @@ export class UI {
   nextCard() {
     const n = this.cards.shift(); if (!n) { this.close(); return; } if (n.title === 'The Council convenes' && this.v.council) return this.council();
     const snd = { contact: 'fanfare_contact', war: 'alert_war', tech: 'research_done', colony: 'colony_founded', throne: 'fanfare_contact', event: 'ui_open', council: 'fanfare_contact' }[n.kind]; if (snd) audio.play(snd, { gain: .7 });
+    this.mood(n.kind === 'contact');
     const f = n.kind === 'tech' ? this.v.fields.findIndex(q => this.R.techs[0] && q.aim === SPACE && q.options.length) : -1;
     this.card(`<h2>${esc(n.title)}</h2><p>${esc(n.text)}</p><div class="row"><button class="primary" data-do="nextCard">${this.cards.length ? 'Next' : 'Continue'}</button>${f >= 0 ? '<button data-do="open" data-screen="research">Choose the next project</button>' : ''}${n.star !== SPACE ? `<button data-do="goto" data-i="${n.star}">Show me</button>` : ''}${n.kind === 'contact' ? `<button data-do="open" data-screen="diplomacy" data-arg="${n.who}">Open a channel</button>` : ''}</div>`, n.art);
   }

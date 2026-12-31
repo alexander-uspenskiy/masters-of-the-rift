@@ -12,7 +12,7 @@ Everything to paste into the itch.io project form.
 | Kind of project | HTML |
 | Release status | In development |
 | Pricing | No payments, or donations (your choice) |
-| Upload | `masters-of-the-rift-web.zip`, then tick "This file will be played in the browser" |
+| Upload | `masters-of-the-rift-web-v<version>.zip`, then tick "This file will be played in the browser" |
 | Embed | Click to launch in fullscreen |
 | Mobile friendly | Off |
 | Genre | Strategy |
@@ -27,7 +27,7 @@ The Architects are gone. Their Throneworld still waits at the heart of the galax
 
 **Masters of the Rift** is a turn-based space strategy game that runs in your browser. Settle new worlds, choose your research, design your own warships, and deal with rivals who have plans of their own.
 
-**Four peoples**
+**Four races**
 
 - **Terran Concord:** traders and diplomats who win votes as easily as wars
 - **Vrakh Dominion:** warriors who shoot straighter and hit harder on the ground
@@ -37,7 +37,7 @@ The Architects are gone. Their Throneworld still waits at the heart of the galax
 **What you'll do**
 
 - Run each colony with five sliders, or hand it to a governor
-- Research 73 technologies. No people can discover them all, so trade, steal or conquer
+- Research 73 technologies. No race can discover them all, so trade, steal or conquer
 - Design ships from four hulls and 13 weapons, or let the yard design them for you
 - Fight 3D fleet battles round by round, giving each squadron a stance and a target
 - Make treaties, swap technology, send spies, and break your word when it pays

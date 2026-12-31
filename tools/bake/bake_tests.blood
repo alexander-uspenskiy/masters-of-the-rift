@@ -97,7 +97,7 @@ test "every clip is audible, finite, unclipped and deterministic" {
         let clip = bake_clip(id)
         assert clip_ok(clip.samples)
     }
-    assert bake_clip(11).samples == bake_clip(11).samples
+    assert bake_clip(5).samples == bake_clip(5).samples
 }
 
 test "loops are quiet and join without a click" {

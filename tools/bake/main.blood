@@ -7,7 +7,7 @@ pub struct Asset {
 }
 
 const TEX_JOBS: u64 = 6
-pub const AUDIO_CLIPS: u64 = 22
+pub const AUDIO_CLIPS: u64 = 7
 
 /// `bake tex|audio|all OUTDIR`: textures go to OUTDIR/tex, audio to OUTDIR/audio.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {

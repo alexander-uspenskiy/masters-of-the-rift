@@ -262,8 +262,8 @@ pub fn contacts(mut g: Game) {
             g.bonds[i].since = g.turn
             let x = name_of(g, a)
             let y = name_of(g, b)
-            tell(mut g, a, "contact", "First contact: $y", "Another people looks back at us from the dark.", "contact", NOWHERE, b)
-            tell(mut g, b, "contact", "First contact: $x", "Another people looks back at us from the dark.", "contact", NOWHERE, a)
+            tell(mut g, a, "contact", "First contact: $y", "Another race looks back at us from the dark.", "contact", NOWHERE, b)
+            tell(mut g, b, "contact", "First contact: $x", "Another race looks back at us from the dark.", "contact", NOWHERE, a)
         }
     }
 }

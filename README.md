@@ -4,9 +4,9 @@ A turn-based space strategy game for the browser, in the spirit of *Master of Or
 
 The whole simulation (rules, computer players, battles) is written in **[Blood](https://github.com/anomalyco/blood)** and compiled to WebAssembly. The front end is plain JavaScript and WebGL2, with no libraries.
 
-**[▶ Play it free in your browser](https://1antares.itch.io/masters-of-the-rift)** · **[Watch the trailer](https://youtu.be/kHqnLE2yfT0)** · [Architecture](#architecture) · [How Blood is used](#how-blood-is-used)
+**[▶ Play it free in your browser](https://1antares.itch.io/masters-of-the-rift)** · **[Watch the trailer](https://youtu.be/1btha4Uw8t8)** · [Architecture](#architecture) · [How Blood is used](#how-blood-is-used)
 
-[![Watch the trailer on YouTube](release/trailer-thumbnail.jpg)](https://youtu.be/kHqnLE2yfT0)
+[![Watch the trailer on YouTube](release/trailer-thumbnail.jpg)](https://youtu.be/1btha4Uw8t8)
 
 ## The game
 
@@ -208,6 +208,8 @@ Then open http://localhost:8321. The compiled core is in the repository, so ther
 | `node tools/twoseat.mjs` | Two human seats, and a replay that must end identically |
 | `tools/package.sh` | Zip for itch.io, checked against its limits |
 
+To release: raise the version in `web/index.html` (the title screen shows it), add it to [CHANGELOG.md](CHANGELOG.md), then run `tools/package.sh`.
+
 In the latest balance run of 600 computer-only games, the four races won between 21.5% and 28.8% each. The numbers and method are in the [design notes](docs/DESIGN.md).
 
 ## Regenerate assets
@@ -215,6 +217,8 @@ In the latest balance run of 600 computer-only games, the four races won between
     cd tools/bake && blood run --release bake.main -- all "$(cd ../../web/assets && pwd)"     # textures, sound
     blender -b -P tools/blender/ships.py --                                                  # 26 models
     blender -b -P tools/blender/art.py --                                                    # portraits, event art
+    # music: tools/music/compose.py (ACE-Step 1.5), then master.py, loop.py and stings.sh; weapons and explosions: tools/music/effects.py
+    # trailer: tools/trailer/shots.py and capture.mjs for the frames, then build.py
 
 ## What comes next
 
